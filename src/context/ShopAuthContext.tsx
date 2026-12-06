@@ -251,6 +251,7 @@ interface ShopAuthContextValue {
   signInWithStaffCredentials: (username: string, password: string) => Promise<boolean>;
   signInWithGoogle: (intent: LoginTab) => Promise<void>;
   signInWithGoogleRedirect: (intent: LoginTab) => Promise<void>;
+  connectCloudOwnerSync: () => Promise<boolean>;
   sendCustomerPhoneOtp: (
     phone10Digits: string,
     verifier: RecaptchaVerifier
@@ -390,11 +391,14 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
 
   const isFirebaseShopOwner = isShopOwnerUser(user);
   const isPasswordShopOwner = Boolean(shopBearerToken && !isFirebaseShopOwner);
-  const shopRole: ShopRole | null = isFirebaseShopOwner
-    ? 'admin'
-    : shopBearerToken
-      ? (serverShopRole ?? 'admin')
-      : null;
+  const shopRole: ShopRole | null =
+    shopBearerToken && serverShopRole === 'staff'
+      ? 'staff'
+      : isFirebaseShopOwner
+        ? 'admin'
+        : shopBearerToken
+          ? (serverShopRole ?? 'admin')
+          : null;
   const isAdmin = shopRole === 'admin';
   const isStaff = shopRole === 'staff';
   const isShopOwner = isAdmin || isStaff;
@@ -1124,6 +1128,42 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
       setAuthError(mapped.message);
       setGoogleSignInNeedsNewTab(mapped.needsNewTab);
       setUnauthorizedDomainHost(mapped.unauthorizedHost);
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const connectCloudOwnerSync = async (): Promise<boolean> => {
+    setSigningIn(true);
+    setAuthError(null);
+    setGoogleSignInNeedsNewTab(false);
+    setUnauthorizedDomainHost(null);
+    try {
+      if (auth.currentUser && isShopOwnerUser(auth.currentUser)) {
+        return true;
+      }
+      const credential = await signInWithPopup(auth, googleProvider);
+      const signedInUser = credential.user;
+      if (!isShopOwnerUser(signedInUser)) {
+        setAuthError(
+          `Signed in as ${signedInUser.email ?? 'other account'}. Please sign in with ${SHOP_OWNER_EMAIL} to enable Cloud Firestore Backup.`
+        );
+        return false;
+      }
+      return true;
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: string }).code)
+          : '';
+      if (!code.includes('popup-closed-by-user')) {
+        const mapped = mapGoogleAuthError(error);
+        setAuthError(mapped.message);
+        setGoogleSignInNeedsNewTab(mapped.needsNewTab);
+        setUnauthorizedDomainHost(mapped.unauthorizedHost);
+      }
+      return false;
+    } finally {
       setSigningIn(false);
     }
   };
@@ -1526,6 +1566,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
       signInWithStaffCredentials,
       signInWithGoogle,
       signInWithGoogleRedirect,
+      connectCloudOwnerSync,
       sendCustomerPhoneOtp,
       verifyCustomerPhoneOtp,
       resetCustomerOtpFlow,

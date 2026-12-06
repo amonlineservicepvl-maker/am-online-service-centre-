@@ -2,18 +2,29 @@ import {
   AlertCircle,
   Briefcase,
   CalendarDays,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
   Download,
+  Droplets,
   FileText,
+  GraduationCap,
   Lock,
   LogOut,
+  Mail,
+  MapPin,
+  Pencil,
+  Phone,
   Printer,
   RefreshCw,
+  Save,
+  Trash2,
+  UserCircle2,
+  X,
   XCircle,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useShopAuth } from '../context/ShopAuthContext';
 import {
   downloadPrintablePayslipHtml,
@@ -21,14 +32,67 @@ import {
   formatMonthLabel,
 } from '../utils/payslipDocument';
 import {
+  loadPermanentVault,
+  mergeByIdPreserveAll,
+  saveVaultSectionPatch,
+} from '../utils/permanentVault';
+import {
   fetchStaffPortalData,
+  restoreWorkspaceSnapshotOnServer,
+  saveStaffEmployeeProfile,
   staffMarkCheckIn,
   staffMarkCheckOut,
   type AttendanceStatus,
   type StaffAttendanceRecord,
+  type StaffEmployeeProfile,
   type StaffPayslipRecord,
 } from '../utils/shopWorkspaceApi';
 import { PayslipPrintModal } from './PayslipPrintModal';
+
+const BLOOD_GROUPS = ['', 'A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'] as const;
+
+async function compressProfilePhotoFile(file: File): Promise<string> {
+  if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type)) {
+    throw new Error('Please choose a JPG, PNG, or WebP photo.');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Could not read the selected image file.'));
+      image.src = objectUrl;
+    });
+    const maxDim = 360;
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const targetW = Math.max(1, Math.round(img.width * scale));
+    const targetH = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Browser canvas unavailable for image resize.');
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+    if (dataUrl.length > 250000) {
+      return canvas.toDataURL('image/jpeg', 0.68);
+    }
+    return dataUrl;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'ST';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
+}
 
 const SHORT_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
@@ -94,12 +158,7 @@ export function StaffAttendancePayslipSection() {
   const [selectedMonth, setSelectedMonth] = useState(() =>
     new Date().toISOString().slice(0, 7)
   );
-  const [staffProfile, setStaffProfile] = useState<{
-    username: string;
-    fullName: string;
-    designation: string;
-    baseSalary: number;
-  } | null>(null);
+  const [staffProfile, setStaffProfile] = useState<StaffEmployeeProfile | null>(null);
   const [attendance, setAttendance] = useState<StaffAttendanceRecord[]>([]);
   const [payslips, setPayslips] = useState<StaffPayslipRecord[]>([]);
   const [loading, setLoading] = useState(false);
@@ -109,28 +168,135 @@ export function StaffAttendancePayslipSection() {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [previewPayslip, setPreviewPayslip] = useState<StaffPayslipRecord | null>(null);
 
+  // Employee Profile Editor states
+  const [profileEditorOpen, setProfileEditorOpen] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [processingPhoto, setProcessingPhoto] = useState(false);
+  const [profFullName, setProfFullName] = useState('');
+  const [profDesignation, setProfDesignation] = useState('Counter Staff');
+  const [profPhone, setProfPhone] = useState('');
+  const [profEmail, setProfEmail] = useState('');
+  const [profDob, setProfDob] = useState('');
+  const [profJoiningDate, setProfJoiningDate] = useState('');
+  const [profBloodGroup, setProfBloodGroup] = useState('');
+  const [profQualification, setProfQualification] = useState('');
+  const [profEmergencyContact, setProfEmergencyContact] = useState('');
+  const [profAddress, setProfAddress] = useState('');
+  const [profBio, setProfBio] = useState('');
+  const [profPhotoDataUrl, setProfPhotoDataUrl] = useState('');
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+
+  const syncProfileForm = useCallback((profile: StaffEmployeeProfile) => {
+    setProfFullName(profile.fullName || '');
+    setProfDesignation(profile.designation || 'Counter Staff');
+    setProfPhone(profile.phone || '');
+    setProfEmail(profile.email || '');
+    setProfDob(profile.dateOfBirth || '');
+    setProfJoiningDate(profile.joiningDate || '');
+    setProfBloodGroup(profile.bloodGroup || '');
+    setProfQualification(profile.qualification || '');
+    setProfEmergencyContact(profile.emergencyContact || '');
+    setProfAddress(profile.address || '');
+    setProfBio(profile.bio || '');
+    setProfPhotoDataUrl(profile.photoDataUrl || '');
+  }, []);
+
   const loadPortalData = useCallback(async () => {
     if (!shopBearerToken) return;
     setLoading(true);
     setError(null);
+    const vault = loadPermanentVault();
     try {
       const data = await fetchStaffPortalData(shopBearerToken);
       setTodayIst(data.todayIst);
       setSelectedDate((prev) =>
         !prev || prev > data.todayIst ? data.todayIst : prev
       );
-      setStaffProfile(data.staffProfile);
-      setAttendance(data.attendance);
-      setPayslips(data.payslips);
+
+      const staffKey = (data.staffProfile.username || shopAdminUsername || '').toLowerCase();
+      const vaultProfile = staffKey ? vault.staffProfiles[staffKey] : undefined;
+      const serverProfileHasData = Boolean(
+        data.staffProfile.profileUpdatedAt || data.staffProfile.photoDataUrl
+      );
+      const effectiveProfile =
+        !serverProfileHasData && vaultProfile?.profileUpdatedAt
+          ? { ...data.staffProfile, ...vaultProfile }
+          : {
+              ...data.staffProfile,
+              photoDataUrl:
+                data.staffProfile.photoDataUrl || vaultProfile?.photoDataUrl || '',
+            };
+
+      const vaultMyAttendance = vault.attendance.filter(
+        (r) => r.staffUsername.toLowerCase() === staffKey
+      );
+      const serverAttIds = new Set(data.attendance.map((r) => r.id));
+      const missingAtt = vaultMyAttendance.filter((r) => !serverAttIds.has(r.id));
+
+      const vaultMyPayslips = vault.payslips.filter(
+        (p) => p.staffUsername.toLowerCase() === staffKey
+      );
+      const serverPayIds = new Set(data.payslips.map((p) => p.id));
+      const missingPay = vaultMyPayslips.filter((p) => !serverPayIds.has(p.id));
+
+      if (
+        missingAtt.length > 0 ||
+        missingPay.length > 0 ||
+        (!serverProfileHasData && vaultProfile?.profileUpdatedAt)
+      ) {
+        void restoreWorkspaceSnapshotOnServer(shopBearerToken, {
+          attendance: missingAtt,
+          payslips: missingPay,
+          ...(staffKey && !serverProfileHasData && vaultProfile?.profileUpdatedAt
+            ? { staffProfiles: { [staffKey]: effectiveProfile } }
+            : {}),
+        }).catch(() => {});
+      }
+
+      const myAttendance = mergeByIdPreserveAll(data.attendance, vaultMyAttendance).sort(
+        (a, b) => b.date.localeCompare(a.date)
+      );
+      const myPayslips = mergeByIdPreserveAll(data.payslips, vaultMyPayslips).sort((a, b) =>
+        b.month.localeCompare(a.month)
+      );
+
+      setStaffProfile(effectiveProfile);
+      syncProfileForm(effectiveProfile);
+      setAttendance(myAttendance);
+      setPayslips(myPayslips);
+
+      saveVaultSectionPatch({
+        attendance: mergeByIdPreserveAll(myAttendance, vault.attendance),
+        payslips: mergeByIdPreserveAll(myPayslips, vault.payslips),
+        staffProfiles: staffKey
+          ? { ...vault.staffProfiles, [staffKey]: effectiveProfile }
+          : vault.staffProfiles,
+      });
+
       if (data.todayIst) {
         setSelectedMonth((prev) => prev || data.todayIst.slice(0, 7));
       }
     } catch (err) {
+      const staffKey = (shopAdminUsername || '').toLowerCase();
+      if (staffKey) {
+        const myAtt = vault.attendance.filter(
+          (r) => r.staffUsername.toLowerCase() === staffKey
+        );
+        const myPay = vault.payslips.filter(
+          (p) => p.staffUsername.toLowerCase() === staffKey
+        );
+        if (myAtt.length > 0) setAttendance(myAtt);
+        if (myPay.length > 0) setPayslips(myPay);
+        if (vault.staffProfiles[staffKey]) {
+          setStaffProfile(vault.staffProfiles[staffKey]);
+          syncProfileForm(vault.staffProfiles[staffKey]);
+        }
+      }
       setError(err instanceof Error ? err.message : 'Unable to load staff data.');
     } finally {
       setLoading(false);
     }
-  }, [shopBearerToken]);
+  }, [shopBearerToken, shopAdminUsername, syncProfileForm]);
 
   useEffect(() => {
     if (isStaff && shopBearerToken) {
@@ -208,6 +374,10 @@ export function StaffAttendancePayslipSection() {
         const filtered = prev.filter((item) => item.id !== record.id);
         return [record, ...filtered].sort((a, b) => b.date.localeCompare(a.date));
       });
+      const vault = loadPermanentVault();
+      saveVaultSectionPatch({
+        attendance: mergeByIdPreserveAll([record], vault.attendance),
+      });
       setFeedback(
         record.status === 'Absent'
           ? `Marked ABSENT for ${record.date}. Synced to Admin Portal.`
@@ -251,12 +421,75 @@ export function StaffAttendancePayslipSection() {
       setAttendance((prev) =>
         prev.map((item) => (item.id === record.id ? record : item))
       );
+      const vault = loadPermanentVault();
+      saveVaultSectionPatch({
+        attendance: mergeByIdPreserveAll([record], vault.attendance),
+      });
       setFeedback(`Check-Out saved at ${record.checkOutTime} (${record.date}).`);
       setDutyNotes('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not mark check-out.');
     } finally {
       setSubmittingDate(null);
+    }
+  };
+
+  const handlePhotoSelect = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setProcessingPhoto(true);
+    setError(null);
+    try {
+      const compressed = await compressProfilePhotoFile(file);
+      setProfPhotoDataUrl(compressed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not process profile photo.');
+    } finally {
+      setProcessingPhoto(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSaveProfileSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!shopBearerToken) return;
+    if (profFullName.trim().length < 2) {
+      setError('Please enter your Full Name (at least 2 letters).');
+      return;
+    }
+    setSavingProfile(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const saved = await saveStaffEmployeeProfile(shopBearerToken, {
+        fullName: profFullName.trim(),
+        phone: profPhone.trim(),
+        designation: profDesignation.trim() || 'Counter Staff',
+        email: profEmail.trim(),
+        dateOfBirth: profDob.trim(),
+        joiningDate: profJoiningDate.trim(),
+        bloodGroup: profBloodGroup.trim(),
+        address: profAddress.trim(),
+        emergencyContact: profEmergencyContact.trim(),
+        qualification: profQualification.trim(),
+        bio: profBio.trim(),
+        photoDataUrl: profPhotoDataUrl,
+      });
+      setStaffProfile(saved);
+      syncProfileForm(saved);
+      const vault = loadPermanentVault();
+      saveVaultSectionPatch({
+        staffProfiles: {
+          ...vault.staffProfiles,
+          [saved.username.toLowerCase()]: saved,
+        },
+      });
+      setProfileEditorOpen(false);
+      setFeedback('Employee profile & photo saved! Admin can now view your profile in Admin Portal.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save employee profile.');
+    } finally {
+      setSavingProfile(false);
     }
   };
 
@@ -268,6 +501,13 @@ export function StaffAttendancePayslipSection() {
     selectedDateRecord &&
     (selectedDateRecord.status === 'Present' ||
       selectedDateRecord.status === 'Half Day');
+  const hasSavedProfile = Boolean(
+    staffProfile?.photoDataUrl ||
+      staffProfile?.profileUpdatedAt ||
+      staffProfile?.email ||
+      staffProfile?.address ||
+      staffProfile?.joiningDate
+  );
 
   return (
     <section
@@ -348,6 +588,419 @@ export function StaffAttendancePayslipSection() {
             <span>{feedback}</span>
           </div>
         )}
+
+        {/* Employee Profile Card & Photo Editor */}
+        <div className="mt-8 overflow-hidden rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-50 via-white to-emerald-50/40 shadow-2xs">
+          <div className="flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6">
+            <div className="flex flex-wrap items-center gap-4">
+              {staffProfile?.photoDataUrl ? (
+                <img
+                  src={staffProfile.photoDataUrl}
+                  alt={`${displayName} profile photo`}
+                  className="h-20 w-20 rounded-2xl border-2 border-emerald-200 object-cover shadow-xs"
+                />
+              ) : (
+                <div className="flex h-20 w-20 items-center justify-center rounded-2xl border-2 border-dashed border-emerald-300 bg-emerald-50 font-display text-xl font-bold text-emerald-800">
+                  {getInitials(displayName)}
+                </div>
+              )}
+
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display text-lg font-bold text-slate-950">
+                    {displayName}
+                  </h3>
+                  <span className="rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[11px] font-semibold text-white">
+                    @{staffProfile?.username || shopAdminUsername}
+                  </span>
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                      hasSavedProfile && staffProfile?.photoDataUrl
+                        ? 'bg-emerald-100 text-emerald-900'
+                        : 'bg-amber-100 text-amber-900'
+                    }`}
+                  >
+                    {hasSavedProfile && staffProfile?.photoDataUrl
+                      ? 'Profile & Photo Shared with Admin'
+                      : 'Complete Employee Profile & Photo'}
+                  </span>
+                </div>
+
+                <p className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-600">
+                  <span>{staffProfile?.designation || 'Counter Staff'}</span>
+                  {staffProfile?.qualification && (
+                    <span className="inline-flex items-center gap-1 text-slate-500">
+                      <GraduationCap className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                      {staffProfile.qualification}
+                    </span>
+                  )}
+                </p>
+
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs text-slate-600">
+                  {staffProfile?.phone && (
+                    <span className="inline-flex items-center gap-1 tabular-nums">
+                      <Phone className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                      +91 {staffProfile.phone}
+                    </span>
+                  )}
+                  {staffProfile?.email && (
+                    <span className="inline-flex items-center gap-1">
+                      <Mail className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                      {staffProfile.email}
+                    </span>
+                  )}
+                  {staffProfile?.bloodGroup && (
+                    <span className="inline-flex items-center gap-1 font-semibold text-rose-700">
+                      <Droplets className="h-3.5 w-3.5" aria-hidden="true" />
+                      {staffProfile.bloodGroup}
+                    </span>
+                  )}
+                  {staffProfile?.joiningDate && (
+                    <span className="inline-flex items-center gap-1 tabular-nums">
+                      <CalendarDays className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                      Joined: {staffProfile.joiningDate}
+                    </span>
+                  )}
+                  {staffProfile?.address && (
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                      {staffProfile.address}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (staffProfile && !profileEditorOpen) {
+                  syncProfileForm(staffProfile);
+                }
+                setProfileEditorOpen((prev) => !prev);
+                setError(null);
+              }}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-700 px-4 py-2 text-xs font-semibold text-white shadow-xs transition-all hover:from-emerald-700 hover:to-teal-800 whitespace-nowrap"
+            >
+              {profileEditorOpen ? (
+                <>
+                  <X className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Close Profile Editor</span>
+                </>
+              ) : (
+                <>
+                  <Pencil className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {hasSavedProfile ? 'Edit Employee Profile & Photo' : 'Create Employee Profile & Photo'}
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {profileEditorOpen && (
+            <form
+              onSubmit={(e) => void handleSaveProfileSubmit(e)}
+              noValidate
+              className="border-t border-slate-200 bg-white p-5 sm:p-6 space-y-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="font-display text-base font-bold text-slate-950">
+                    Employee Profile Details
+                  </h4>
+                  <p className="text-xs text-slate-600">
+                    Upload your photo and fill in your employee details. Admin will see this profile immediately in Admin Portal.
+                  </p>
+                </div>
+              </div>
+
+              {/* Photo Upload Row */}
+              <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                {profPhotoDataUrl ? (
+                  <img
+                    src={profPhotoDataUrl}
+                    alt="Employee preview"
+                    className="h-24 w-24 rounded-2xl border-2 border-emerald-300 object-cover shadow-xs"
+                  />
+                ) : (
+                  <div className="flex h-24 w-24 items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-white text-slate-400">
+                    <UserCircle2 className="h-10 w-10" aria-hidden="true" />
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <p className="text-xs font-bold text-slate-900">
+                    Employee Passport / Profile Photo
+                  </p>
+                  <p className="text-[11px] text-slate-600">
+                    JPG, PNG, or WebP. Automatically resized cleanly for instant loading.
+                  </p>
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(e) => void handlePhotoSelect(e)}
+                    className="hidden"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={processingPhoto}
+                      onClick={() => photoInputRef.current?.click()}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                    >
+                      <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        {processingPhoto
+                          ? 'Processing Photo...'
+                          : profPhotoDataUrl
+                            ? 'Change Photo'
+                            : 'Upload Photo'}
+                      </span>
+                    </button>
+
+                    {profPhotoDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setProfPhotoDataUrl('')}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Remove Photo</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor="staff-prof-name"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Full Name <span className="text-red-600">*</span>
+                  </label>
+                  <input
+                    id="staff-prof-name"
+                    type="text"
+                    value={profFullName}
+                    onChange={(e) => setProfFullName(e.target.value)}
+                    placeholder="Enter your full name"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="staff-prof-designation"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Job Role / Designation
+                  </label>
+                  <input
+                    id="staff-prof-designation"
+                    type="text"
+                    value={profDesignation}
+                    onChange={(e) => setProfDesignation(e.target.value)}
+                    placeholder="e.g., e-Sevai & DTP Operator"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="staff-prof-phone"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Mobile Number
+                  </label>
+                  <div className="mt-1 flex">
+                    <span className="inline-flex items-center rounded-l-lg border border-r-0 border-slate-300 bg-slate-50 px-2.5 text-xs font-semibold tabular-nums text-slate-700">
+                      +91
+                    </span>
+                    <input
+                      id="staff-prof-phone"
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={12}
+                      value={profPhone}
+                      onChange={(e) => setProfPhone(e.target.value)}
+                      placeholder="9876543210"
+                      className="block min-h-[42px] w-full rounded-r-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-emerald-700 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="staff-prof-email"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Email ID
+                  </label>
+                  <input
+                    id="staff-prof-email"
+                    type="email"
+                    value={profEmail}
+                    onChange={(e) => setProfEmail(e.target.value)}
+                    placeholder="name@example.com"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="staff-prof-dob"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Date of Birth
+                  </label>
+                  <input
+                    id="staff-prof-dob"
+                    type="date"
+                    max={todayIst}
+                    value={profDob}
+                    onChange={(e) => setProfDob(e.target.value)}
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-emerald-700 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="staff-prof-joining"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Joining Date
+                  </label>
+                  <input
+                    id="staff-prof-joining"
+                    type="date"
+                    max={todayIst}
+                    value={profJoiningDate}
+                    onChange={(e) => setProfJoiningDate(e.target.value)}
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-emerald-700 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="staff-prof-blood"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Blood Group
+                  </label>
+                  <select
+                    id="staff-prof-blood"
+                    value={profBloodGroup}
+                    onChange={(e) => setProfBloodGroup(e.target.value)}
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none"
+                  >
+                    <option value="">Select blood group</option>
+                    {BLOOD_GROUPS.filter(Boolean).map((bg) => (
+                      <option key={bg} value={bg}>
+                        {bg}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="staff-prof-qual"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Qualification / Skills
+                  </label>
+                  <div className="relative mt-1">
+                    <input
+                      id="staff-prof-qual"
+                      type="text"
+                      value={profQualification}
+                      onChange={(e) => setProfQualification(e.target.value)}
+                      placeholder="e.g., B.Sc CS, Photoshop & CorelDRAW"
+                      className="block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="staff-prof-emergency"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Emergency Contact Number
+                  </label>
+                  <input
+                    id="staff-prof-emergency"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={15}
+                    value={profEmergencyContact}
+                    onChange={(e) => setProfEmergencyContact(e.target.value)}
+                    placeholder="Family contact number"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-emerald-700 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="staff-prof-address"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Residential Address
+                  </label>
+                  <input
+                    id="staff-prof-address"
+                    type="text"
+                    value={profAddress}
+                    onChange={(e) => setProfAddress(e.target.value)}
+                    placeholder="Village / Town, District"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="staff-prof-bio"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    About / Work Notes (Optional)
+                  </label>
+                  <input
+                    id="staff-prof-bio"
+                    type="text"
+                    value={profBio}
+                    onChange={(e) => setProfBio(e.target.value)}
+                    placeholder="Shift timing, counter specialty, etc."
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setProfileEditorOpen(false)}
+                  className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingProfile}
+                  className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-emerald-700 px-5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
+                >
+                  <Save className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{savingProfile ? 'Saving Profile...' : 'Save Employee Profile'}</span>
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
 
         {/* Row 1: Today Quick Attendance Box + Salary Pay Slips */}
         <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-12">

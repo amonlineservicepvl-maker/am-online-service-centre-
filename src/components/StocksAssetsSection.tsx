@@ -26,8 +26,14 @@ import {
   type ShopInventoryItem,
 } from '../utils/shopInventory';
 import {
+  loadPermanentVault,
+  mergeByIdPreserveAll,
+  saveVaultSectionPatch,
+} from '../utils/permanentVault';
+import {
   deleteShopInventoryOnServer,
   fetchShopWorkspace,
+  restoreWorkspaceSnapshotOnServer,
   saveShopInventoryOnServer,
 } from '../utils/shopWorkspaceApi';
 
@@ -47,12 +53,50 @@ export function StocksAssetsSection() {
   const [items, setItems] = useState<ShopInventoryItem[]>([]);
   const [filter, setFilter] = useState<InventoryFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const migratedLegacyRef = useRef(false);
+  const reconciledCloudRef = useRef(false);
 
   useEffect(() => {
     if (isFirebaseShopOwner) {
+      let latestCloud: ShopInventoryItem[] = [];
+      let cloudLoaded = false;
+
+      const tryReconcile = async () => {
+        if (reconciledCloudRef.current || !cloudLoaded) return;
+        reconciledCloudRef.current = true;
+        const vault = loadPermanentVault();
+        let serverItems: ShopInventoryItem[] = [];
+        if (shopBearerToken) {
+          try {
+            const ws = await fetchShopWorkspace(shopBearerToken);
+            serverItems = ws.inventory;
+          } catch {
+            // Ignore offline server error
+          }
+        }
+        const cloudSet = new Set(latestCloud.map((i) => i.id));
+        const localAndServer = mergeByIdPreserveAll(serverItems, vault.inventory);
+        const missingInCloud = localAndServer.filter((i) => !cloudSet.has(i.id));
+        if (missingInCloud.length > 0) {
+          await Promise.allSettled(
+            missingInCloud.map((item) => createInventoryItemInFirestore(item))
+          );
+        }
+        if (shopBearerToken && latestCloud.length > 0) {
+          await restoreWorkspaceSnapshotOnServer(shopBearerToken, {
+            inventory: latestCloud,
+          }).catch(() => {});
+        }
+      };
+
       const unsubscribe = subscribeToShopInventory((nextItems) => {
-        setItems(nextItems);
+        latestCloud = nextItems;
+        cloudLoaded = true;
+        const merged = mergeByIdPreserveAll(nextItems, loadPermanentVault().inventory);
+        setItems(merged);
+        saveVaultSectionPatch({ inventory: merged });
+        void tryReconcile();
       });
 
       if (!migratedLegacyRef.current) {
@@ -72,18 +116,38 @@ export function StocksAssetsSection() {
 
     if (shopBearerToken) {
       let active = true;
+      const vault = loadPermanentVault();
+      if (vault.inventory.length > 0) {
+        setItems(vault.inventory);
+      }
       fetchShopWorkspace(shopBearerToken)
         .then((ws) => {
-          if (active) setItems(ws.inventory);
+          if (!active) return;
+          const serverIds = new Set(ws.inventory.map((i) => i.id));
+          const missingOnServer = vault.inventory.filter((i) => !serverIds.has(i.id));
+          if (missingOnServer.length > 0) {
+            void restoreWorkspaceSnapshotOnServer(shopBearerToken, {
+              inventory: missingOnServer,
+            }).catch(() => {});
+          }
+          const merged = mergeByIdPreserveAll(ws.inventory, vault.inventory);
+          setItems(merged);
+          saveVaultSectionPatch({ inventory: merged });
         })
         .catch(() => {
-          // Keep current state if offline
+          if (active && vault.inventory.length > 0) {
+            setItems(vault.inventory);
+          }
         });
       return () => {
         active = false;
       };
     }
 
+    const vault = loadPermanentVault();
+    if (vault.inventory.length > 0) {
+      setItems(vault.inventory);
+    }
     return undefined;
   }, [isFirebaseShopOwner, shopBearerToken]);
 
@@ -133,12 +197,16 @@ export function StocksAssetsSection() {
     };
 
     try {
+      const withTs: ShopInventoryItem = { ...newItem, createdAtMillis: Date.now() };
+      const nextList = mergeByIdPreserveAll([withTs], items);
+      saveVaultSectionPatch({ inventory: nextList });
+      setItems(nextList);
+
       if (isFirebaseShopOwner) {
-        await createInventoryItemInFirestore(newItem);
-      } else if (shopBearerToken) {
-        const withTs = { ...newItem, createdAtMillis: Date.now() };
+        await createInventoryItemInFirestore(withTs);
+      }
+      if (shopBearerToken) {
         await saveShopInventoryOnServer(shopBearerToken, withTs);
-        setItems((prev) => [withTs, ...prev]);
       }
       setFormError(null);
       setName('');
@@ -182,12 +250,16 @@ export function StocksAssetsSection() {
     };
 
     try {
+      const withTs: ShopInventoryItem = { ...created, createdAtMillis: Date.now() };
+      const nextList = mergeByIdPreserveAll([withTs], items);
+      saveVaultSectionPatch({ inventory: nextList });
+      setItems(nextList);
+
       if (isFirebaseShopOwner) {
-        await createInventoryItemInFirestore(created);
-      } else if (shopBearerToken) {
-        const withTs = { ...created, createdAtMillis: Date.now() };
+        await createInventoryItemInFirestore(withTs);
+      }
+      if (shopBearerToken) {
         await saveShopInventoryOnServer(shopBearerToken, withTs);
-        setItems((prev) => [withTs, ...prev]);
       }
       setFormError(null);
     } catch {
@@ -204,11 +276,15 @@ export function StocksAssetsSection() {
       updatedAt: formatTimestamp(),
     };
     try {
+      const nextList = items.map((row) => (row.id === id ? updatedItem : row));
+      saveVaultSectionPatch({ inventory: nextList });
+      setItems(nextList);
+
       if (isFirebaseShopOwner) {
         await updateInventoryItemInFirestore(updatedItem);
-      } else if (shopBearerToken) {
+      }
+      if (shopBearerToken) {
         await saveShopInventoryOnServer(shopBearerToken, updatedItem);
-        setItems((prev) => prev.map((row) => (row.id === id ? updatedItem : row)));
       }
     } catch {
       setFormError('Could not update stock quantity.');
@@ -247,11 +323,15 @@ export function StocksAssetsSection() {
       createdAtMillis: existing?.createdAtMillis,
     };
     try {
+      const nextList = items.map((row) => (row.id === id ? updatedItem : row));
+      saveVaultSectionPatch({ inventory: nextList });
+      setItems(nextList);
+
       if (isFirebaseShopOwner) {
         await updateInventoryItemInFirestore(updatedItem);
-      } else if (shopBearerToken) {
+      }
+      if (shopBearerToken) {
         await saveShopInventoryOnServer(shopBearerToken, updatedItem);
-        setItems((prev) => prev.map((row) => (row.id === id ? updatedItem : row)));
       }
       setEditingId(null);
       setEditDraft(null);
@@ -261,13 +341,21 @@ export function StocksAssetsSection() {
   };
 
   const handleDeleteRow = async (id: string) => {
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      return;
+    }
     try {
       if (isFirebaseShopOwner) {
         await deleteInventoryItemInFirestore(id);
-      } else if (shopBearerToken) {
-        await deleteShopInventoryOnServer(shopBearerToken, id);
-        setItems((prev) => prev.filter((row) => row.id !== id));
       }
+      if (shopBearerToken) {
+        await deleteShopInventoryOnServer(shopBearerToken, id);
+      }
+      const nextList = items.filter((row) => row.id !== id);
+      saveVaultSectionPatch({ inventory: nextList });
+      setItems(nextList);
+      setConfirmDeleteId(null);
       if (editingId === id) {
         setEditingId(null);
         setEditDraft(null);
@@ -794,14 +882,33 @@ export function StocksAssetsSection() {
                             >
                               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteRow(item.id)}
-                              aria-label={`Remove ${item.name}`}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-500"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
+                            {confirmDeleteId === item.id ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteRow(item.id)}
+                                  className="inline-flex h-8 items-center rounded-md bg-red-600 px-2 text-[11px] font-bold text-white"
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="inline-flex h-8 items-center rounded-md border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-600"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(item.id)}
+                                aria-label={`Remove ${item.name}`}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-500"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -1040,14 +1147,33 @@ export function StocksAssetsSection() {
                                     <Pencil className="h-3 w-3" aria-hidden="true" />
                                     <span>Edit</span>
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteRow(item.id)}
-                                    aria-label={`Remove ${item.name}`}
-                                    className="inline-flex items-center text-slate-400 hover:text-red-700"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                  </button>
+                                  {confirmDeleteId === item.id ? (
+                                    <span className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleDeleteRow(item.id)}
+                                        className="rounded bg-red-600 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-red-700"
+                                      >
+                                        Confirm
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteId(null)}
+                                        className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteId(item.id)}
+                                      aria-label={`Remove ${item.name}`}
+                                      className="inline-flex items-center text-slate-400 hover:text-red-700"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                    </button>
+                                  )}
                                 </div>
                               </td>
                             </tr>

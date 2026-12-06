@@ -13,7 +13,7 @@ const ROOT_DIR =
 const IS_PRODUCTION =
   process.env.NODE_ENV === 'production' ||
   process.env.npm_lifecycle_event === 'start' ||
-  Boolean(process.env.K_SERVICE);
+  (Boolean(process.env.K_SERVICE) && process.env.npm_lifecycle_event !== 'dev');
 
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
@@ -135,12 +135,39 @@ interface PasswordResetRecord {
   createdAt: string;
 }
 
+export interface StaffEmployeeProfile {
+  username: string;
+  fullName: string;
+  phone: string;
+  designation: string;
+  email: string;
+  dateOfBirth: string;
+  joiningDate: string;
+  bloodGroup: string;
+  address: string;
+  emergencyContact: string;
+  qualification: string;
+  bio: string;
+  photoDataUrl: string;
+  profileUpdatedAt: string;
+}
+
 interface StaffAccountRecord {
   username: string;
   fullName: string;
   phone?: string;
   designation?: string;
   baseSalary?: number;
+  email?: string;
+  dateOfBirth?: string;
+  joiningDate?: string;
+  bloodGroup?: string;
+  address?: string;
+  emergencyContact?: string;
+  qualification?: string;
+  bio?: string;
+  photoDataUrl?: string;
+  profileUpdatedAt?: string;
   salt: string;
   passwordHash: string;
   createdAt: string;
@@ -201,6 +228,7 @@ interface WorkspaceStore {
   nalavariyam: Record<string, Record<string, unknown>>;
   attendance: Record<string, StaffAttendanceRecord>;
   payslips: Record<string, StaffPayslipRecord>;
+  staffProfiles: Record<string, StaffEmployeeProfile>;
 }
 
 interface AuthenticatedShopRequest extends Request {
@@ -284,78 +312,100 @@ function writeAdminResetRecord(record: ClaimedAdminRecord): void {
   fs.renameSync(tmpPath, AUTH_STORE_PATH);
 }
 
-function readStaffAccounts(): StaffAccountRecord[] {
-  try {
-    if (!fs.existsSync(STAFF_STORE_PATH)) return [];
-    const raw = fs.readFileSync(STAFF_STORE_PATH, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (item): item is StaffAccountRecord =>
-          typeof item === 'object' &&
-          item !== null &&
-          typeof item.username === 'string' &&
-          typeof item.fullName === 'string' &&
-          typeof item.salt === 'string' &&
-          typeof item.passwordHash === 'string' &&
-          typeof item.createdAt === 'string'
-      )
-      .map((item) => ({
-        ...item,
-        phone: typeof item.phone === 'string' ? item.phone : '',
-        designation:
-          typeof item.designation === 'string' ? item.designation : 'Counter Staff',
-        baseSalary:
-          typeof item.baseSalary === 'number' && Number.isFinite(item.baseSalary)
-            ? item.baseSalary
-            : 0,
-      }));
-  } catch {
-    return [];
+function readJsonFileWithBackup<T>(filePath: string, validator: (val: unknown) => val is T): T | null {
+  for (const candidate of [filePath, `${filePath}.bak`]) {
+    try {
+      if (!fs.existsSync(candidate)) continue;
+      const raw = fs.readFileSync(candidate, 'utf8');
+      const parsed: unknown = JSON.parse(raw);
+      if (validator(parsed)) return parsed;
+    } catch {
+      // Try backup copy
+    }
   }
+  return null;
 }
 
-function writeStaffAccounts(accounts: StaffAccountRecord[]): void {
+function writeJsonFileWithBackup(filePath: string, data: unknown): void {
   ensureDataDir();
-  const tmpPath = `${STAFF_STORE_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(accounts, null, 2), {
+  const payload = JSON.stringify(data, null, 2);
+  const tmpPath = `${filePath}.tmp`;
+  fs.writeFileSync(tmpPath, payload, {
     encoding: 'utf8',
     mode: 0o600,
   });
-  fs.renameSync(tmpPath, STAFF_STORE_PATH);
+  fs.renameSync(tmpPath, filePath);
+
+  const bakTmpPath = `${filePath}.bak.tmp`;
+  fs.writeFileSync(bakTmpPath, payload, {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  fs.renameSync(bakTmpPath, `${filePath}.bak`);
 }
 
-function readCustomerAccounts(): CustomerAccountRecord[] {
-  try {
-    if (!fs.existsSync(CUSTOMER_STORE_PATH)) return [];
-    const raw = fs.readFileSync(CUSTOMER_STORE_PATH, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is CustomerAccountRecord =>
+function readStaffAccounts(): StaffAccountRecord[] {
+  const parsed = readJsonFileWithBackup(STAFF_STORE_PATH, Array.isArray);
+  if (!parsed) return [];
+  return parsed
+    .filter(
+      (item): item is StaffAccountRecord =>
         typeof item === 'object' &&
         item !== null &&
-        typeof item.id === 'string' &&
-        typeof item.name === 'string' &&
-        typeof item.phone === 'string' &&
+        typeof item.username === 'string' &&
+        typeof item.fullName === 'string' &&
         typeof item.salt === 'string' &&
         typeof item.passwordHash === 'string' &&
         typeof item.createdAt === 'string'
-    );
-  } catch {
-    return [];
-  }
+    )
+    .map((item) => ({
+      ...item,
+      phone: typeof item.phone === 'string' ? item.phone : '',
+      designation:
+        typeof item.designation === 'string' ? item.designation : 'Counter Staff',
+      baseSalary:
+        typeof item.baseSalary === 'number' && Number.isFinite(item.baseSalary)
+          ? item.baseSalary
+          : 0,
+      email: typeof item.email === 'string' ? item.email : '',
+      dateOfBirth: typeof item.dateOfBirth === 'string' ? item.dateOfBirth : '',
+      joiningDate: typeof item.joiningDate === 'string' ? item.joiningDate : '',
+      bloodGroup: typeof item.bloodGroup === 'string' ? item.bloodGroup : '',
+      address: typeof item.address === 'string' ? item.address : '',
+      emergencyContact:
+        typeof item.emergencyContact === 'string' ? item.emergencyContact : '',
+      qualification:
+        typeof item.qualification === 'string' ? item.qualification : '',
+      bio: typeof item.bio === 'string' ? item.bio : '',
+      photoDataUrl:
+        typeof item.photoDataUrl === 'string' ? item.photoDataUrl : '',
+      profileUpdatedAt:
+        typeof item.profileUpdatedAt === 'string' ? item.profileUpdatedAt : '',
+    }));
+}
+
+function writeStaffAccounts(accounts: StaffAccountRecord[]): void {
+  writeJsonFileWithBackup(STAFF_STORE_PATH, accounts);
+}
+
+function readCustomerAccounts(): CustomerAccountRecord[] {
+  const parsed = readJsonFileWithBackup(CUSTOMER_STORE_PATH, Array.isArray);
+  if (!parsed) return [];
+  return parsed.filter(
+    (item): item is CustomerAccountRecord =>
+      typeof item === 'object' &&
+      item !== null &&
+      typeof item.id === 'string' &&
+      typeof item.name === 'string' &&
+      typeof item.phone === 'string' &&
+      typeof item.salt === 'string' &&
+      typeof item.passwordHash === 'string' &&
+      typeof item.createdAt === 'string'
+  );
 }
 
 function writeCustomerAccounts(accounts: CustomerAccountRecord[]): void {
-  ensureDataDir();
-  const tmpPath = `${CUSTOMER_STORE_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(accounts, null, 2), {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
-  fs.renameSync(tmpPath, CUSTOMER_STORE_PATH);
+  writeJsonFileWithBackup(CUSTOMER_STORE_PATH, accounts);
 }
 
 function readPasswordResetRecords(): PasswordResetRecord[] {
@@ -632,35 +682,11 @@ async function dispatchStaffCredentialSms(params: {
 }
 
 function readWorkspace(): WorkspaceStore {
-  try {
-    if (!fs.existsSync(WORKSPACE_STORE_PATH)) {
-      return {
-        credits: {},
-        bills: {},
-        inventory: {},
-        nalavariyam: {},
-        attendance: {},
-        payslips: {},
-      };
-    }
-    const raw = fs.readFileSync(WORKSPACE_STORE_PATH, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<WorkspaceStore>;
-    return {
-      credits:
-        parsed.credits && typeof parsed.credits === 'object' ? parsed.credits : {},
-      bills: parsed.bills && typeof parsed.bills === 'object' ? parsed.bills : {},
-      inventory:
-        parsed.inventory && typeof parsed.inventory === 'object' ? parsed.inventory : {},
-      nalavariyam:
-        parsed.nalavariyam && typeof parsed.nalavariyam === 'object'
-          ? parsed.nalavariyam
-          : {},
-      attendance:
-        parsed.attendance && typeof parsed.attendance === 'object' ? parsed.attendance : {},
-      payslips:
-        parsed.payslips && typeof parsed.payslips === 'object' ? parsed.payslips : {},
-    };
-  } catch {
+  const parsed = readJsonFileWithBackup(
+    WORKSPACE_STORE_PATH,
+    (val): val is Partial<WorkspaceStore> => typeof val === 'object' && val !== null
+  );
+  if (!parsed) {
     return {
       credits: {},
       bills: {},
@@ -668,18 +694,32 @@ function readWorkspace(): WorkspaceStore {
       nalavariyam: {},
       attendance: {},
       payslips: {},
+      staffProfiles: {},
     };
   }
+  return {
+    credits:
+      parsed.credits && typeof parsed.credits === 'object' ? parsed.credits : {},
+    bills: parsed.bills && typeof parsed.bills === 'object' ? parsed.bills : {},
+    inventory:
+      parsed.inventory && typeof parsed.inventory === 'object' ? parsed.inventory : {},
+    nalavariyam:
+      parsed.nalavariyam && typeof parsed.nalavariyam === 'object'
+        ? parsed.nalavariyam
+        : {},
+    attendance:
+      parsed.attendance && typeof parsed.attendance === 'object' ? parsed.attendance : {},
+    payslips:
+      parsed.payslips && typeof parsed.payslips === 'object' ? parsed.payslips : {},
+    staffProfiles:
+      parsed.staffProfiles && typeof parsed.staffProfiles === 'object'
+        ? parsed.staffProfiles
+        : {},
+  };
 }
 
 function writeWorkspace(store: WorkspaceStore): void {
-  ensureDataDir();
-  const tmpPath = `${WORKSPACE_STORE_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
-  fs.renameSync(tmpPath, WORKSPACE_STORE_PATH);
+  writeJsonFileWithBackup(WORKSPACE_STORE_PATH, store);
 }
 
 function safeEqualStrings(a: string, b: string): boolean {
@@ -832,40 +872,85 @@ function getNowIstTime(): string {
   }).format(new Date());
 }
 
-function resolveStaffMetadata(username: string): {
-  username: string;
-  fullName: string;
-  designation: string;
-  baseSalary: number;
-} {
+function sanitizeStaffPhotoDataUrl(
+  raw: unknown
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: '' };
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'Invalid photo format.' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: '' };
+  if (trimmed.length > 260000) {
+    return {
+      ok: false,
+      error: 'Profile photo is too large. Please choose a smaller image.',
+    };
+  }
+  if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return {
+      ok: false,
+      error: 'Only JPG, PNG, or WebP profile photos are allowed.',
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function buildStaffProfileRecord(
+  acc: StaffAccountRecord | undefined,
+  stored: StaffEmployeeProfile | undefined,
+  fallbackUsername: string
+): StaffEmployeeProfile {
+  return {
+    username: acc?.username || stored?.username || fallbackUsername,
+    fullName: stored?.fullName || acc?.fullName || fallbackUsername,
+    phone: stored?.phone ?? acc?.phone ?? '',
+    designation: stored?.designation || acc?.designation || 'Counter Staff',
+    email: stored?.email ?? acc?.email ?? '',
+    dateOfBirth: stored?.dateOfBirth ?? acc?.dateOfBirth ?? '',
+    joiningDate: stored?.joiningDate ?? acc?.joiningDate ?? '',
+    bloodGroup: stored?.bloodGroup ?? acc?.bloodGroup ?? '',
+    address: stored?.address ?? acc?.address ?? '',
+    emergencyContact: stored?.emergencyContact ?? acc?.emergencyContact ?? '',
+    qualification: stored?.qualification ?? acc?.qualification ?? '',
+    bio: stored?.bio ?? acc?.bio ?? '',
+    photoDataUrl: stored?.photoDataUrl ?? acc?.photoDataUrl ?? '',
+    profileUpdatedAt: stored?.profileUpdatedAt ?? acc?.profileUpdatedAt ?? '',
+  };
+}
+
+function resolveStaffMetadata(
+  username: string,
+  store?: WorkspaceStore
+): StaffEmployeeProfile & { baseSalary: number } {
   const clean = username.trim();
   const accounts = readStaffAccounts();
   const found = accounts.find(
     (acc) => acc.username.toLowerCase() === clean.toLowerCase()
   );
-  if (found) {
-    return {
-      username: found.username,
-      fullName: found.fullName,
-      designation: found.designation || 'Counter Staff',
-      baseSalary:
-        typeof found.baseSalary === 'number' && Number.isFinite(found.baseSalary)
-          ? found.baseSalary
-          : 0,
-    };
-  }
+  const stored = (store ?? readWorkspace()).staffProfiles[clean.toLowerCase()];
+  const profile = buildStaffProfileRecord(found, stored, clean);
   return {
-    username: clean,
-    fullName: clean,
-    designation: 'Counter Staff',
-    baseSalary: 0,
+    ...profile,
+    baseSalary:
+      found && typeof found.baseSalary === 'number' && Number.isFinite(found.baseSalary)
+        ? found.baseSalary
+        : 0,
   };
 }
 
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '512kb' }));
+  const defaultJsonParser = express.json({ limit: '512kb' });
+  const backupJsonParser = express.json({ limit: '6mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/shop-data/restore-snapshot') {
+      backupJsonParser(req, res, next);
+    } else {
+      defaultJsonParser(req, res, next);
+    }
+  });
 
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1393,16 +1478,19 @@ async function startServer(): Promise<void> {
     (_req, res) => {
       const envStaffUser = (process.env.SHOP_STAFF_USERNAME ?? '').trim();
       const envStaffPass = process.env.SHOP_STAFF_PASSWORD ?? '';
-      const accounts = readStaffAccounts().map(
-        ({ username, fullName, phone, designation, baseSalary, createdAt }) => ({
-          username,
-          fullName,
-          phone: phone || '',
-          designation: designation || 'Counter Staff',
-          baseSalary: typeof baseSalary === 'number' ? baseSalary : 0,
-          createdAt,
-        })
-      );
+      const store = readWorkspace();
+      const accounts = readStaffAccounts().map((acc) => {
+        const profile = buildStaffProfileRecord(
+          acc,
+          store.staffProfiles[acc.username.toLowerCase()],
+          acc.username
+        );
+        return {
+          ...profile,
+          baseSalary: typeof acc.baseSalary === 'number' ? acc.baseSalary : 0,
+          createdAt: acc.createdAt,
+        };
+      });
       res.json({
         accounts,
         envStaffUsername:
@@ -1433,16 +1521,6 @@ async function startServer(): Promise<void> {
       const designationRaw =
         typeof body?.designation === 'string' ? body.designation.trim() : '';
       const designation = (designationRaw || 'Counter Staff').slice(0, 60);
-      const parsedBaseSalary =
-        typeof body?.baseSalary === 'number'
-          ? body.baseSalary
-          : typeof body?.baseSalary === 'string'
-            ? Number.parseFloat(body.baseSalary)
-            : 0;
-      const baseSalary =
-        Number.isFinite(parsedBaseSalary) && parsedBaseSalary >= 0
-          ? Math.round(parsedBaseSalary)
-          : 0;
 
       if (username.length < 3 || username.length > 60 || !/^[a-zA-Z0-9_@.-]+$/.test(username)) {
         res.status(400).json({
@@ -1461,6 +1539,16 @@ async function startServer(): Promise<void> {
       const existingMatch = allExisting.find(
         (acc) => acc.username.toLowerCase() === username.toLowerCase()
       );
+      const parsedBaseSalary =
+        typeof body?.baseSalary === 'number'
+          ? body.baseSalary
+          : typeof body?.baseSalary === 'string'
+            ? Number.parseFloat(body.baseSalary)
+            : existingMatch?.baseSalary ?? 0;
+      const baseSalary =
+        Number.isFinite(parsedBaseSalary) && parsedBaseSalary >= 0
+          ? Math.round(parsedBaseSalary)
+          : 0;
       const effectivePhone = rawPhone || existingMatch?.phone || '';
       if (!/^[6-9]\d{9}$/.test(effectivePhone)) {
         res.status(400).json({
@@ -1493,6 +1581,7 @@ async function startServer(): Promise<void> {
         (acc) => acc.username.toLowerCase() !== username.toLowerCase()
       );
       const nextRecord: StaffAccountRecord = {
+        ...existingMatch,
         username: existingMatch?.username ?? username,
         fullName,
         phone: effectivePhone,
@@ -1503,6 +1592,19 @@ async function startServer(): Promise<void> {
         createdAt: existingMatch?.createdAt ?? new Date().toISOString(),
       };
       writeStaffAccounts([nextRecord, ...remaining]);
+
+      const store = readWorkspace();
+      const existingProfile = store.staffProfiles[nextRecord.username.toLowerCase()];
+      if (existingProfile) {
+        store.staffProfiles[nextRecord.username.toLowerCase()] = {
+          ...existingProfile,
+          username: nextRecord.username,
+          fullName,
+          phone: effectivePhone,
+          designation,
+        };
+        writeWorkspace(store);
+      }
 
       let smsDelivery: 'sent' | 'manual' | 'unchanged' = 'unchanged';
       if (password.length > 0) {
@@ -1515,12 +1617,14 @@ async function startServer(): Promise<void> {
         });
       }
 
+      const mergedProfile = buildStaffProfileRecord(
+        nextRecord,
+        store.staffProfiles[nextRecord.username.toLowerCase()],
+        nextRecord.username
+      );
       res.status(201).json({
         account: {
-          username: nextRecord.username,
-          fullName: nextRecord.fullName,
-          phone: nextRecord.phone ?? '',
-          designation: nextRecord.designation ?? 'Counter Staff',
+          ...mergedProfile,
           baseSalary: nextRecord.baseSalary ?? 0,
           createdAt: nextRecord.createdAt,
         },
@@ -1543,6 +1647,11 @@ async function startServer(): Promise<void> {
         (acc) => acc.username.toLowerCase() !== target
       );
       writeStaffAccounts(next);
+      const store = readWorkspace();
+      if (store.staffProfiles[target]) {
+        delete store.staffProfiles[target];
+        writeWorkspace(store);
+      }
       res.json({ ok: true });
     }
   );
@@ -1624,18 +1733,263 @@ async function startServer(): Promise<void> {
     '/api/shop-data/bills/:billNo',
     requireShopBearerAuth,
     requireAdminOnly,
-    (req, res) => {
-      const key = sanitizeDocKey(req.params.billNo, 64);
-      if (!key) {
-        res.status(400).json({ error: 'Invalid bill number.' });
-        return;
-      }
-      const store = readWorkspace();
-      delete store.bills[key];
-      writeWorkspace(store);
-      res.json({ ok: true });
+    (_req, res) => {
+      res.status(403).json({
+        error:
+          'Saved bills are permanent financial records and cannot be deleted. You can edit the bill status or notes instead.',
+      });
     }
   );
+
+  app.get(
+    '/api/shop-data/export-backup',
+    requireShopBearerAuth,
+    requireAdminOnly,
+    (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const store = readWorkspace();
+      const staffAccounts = readStaffAccounts().map(({ salt: _s, passwordHash: _h, ...safe }) => safe);
+      res.json({
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        credits: store.credits,
+        bills: Object.values(store.bills),
+        inventory: Object.values(store.inventory),
+        nalavariyam: Object.values(store.nalavariyam),
+        attendance: Object.values(store.attendance),
+        payslips: Object.values(store.payslips),
+        staffProfiles: store.staffProfiles,
+        staffAccounts,
+      });
+    }
+  );
+
+  app.post('/api/shop-data/restore-snapshot', requireShopBearerAuth, (req: AuthenticatedShopRequest, res) => {
+    const body = req.body as Record<string, unknown> | undefined;
+    if (!body || typeof body !== 'object') {
+      res.status(400).json({ error: 'Invalid backup snapshot payload.' });
+      return;
+    }
+
+    const isAdminUser = req.shopUser?.role === 'admin';
+    const currentStaffLower = (req.shopUser?.sub ?? '').trim().toLowerCase();
+    const store = readWorkspace();
+    const restoredCounts = {
+      credits: 0,
+      bills: 0,
+      inventory: 0,
+      nalavariyam: 0,
+      attendance: 0,
+      payslips: 0,
+      staffProfiles: 0,
+    };
+
+    if (body.credits && typeof body.credits === 'object' && !Array.isArray(body.credits)) {
+      for (const [rawKey, rawVal] of Object.entries(body.credits as Record<string, unknown>)) {
+        const key = sanitizeDocKey(rawKey, 20);
+        if (!key || !rawVal || typeof rawVal !== 'object') continue;
+        if (!store.credits[key]) {
+          store.credits[key] = { ...(rawVal as Record<string, unknown>), phone: key };
+          restoredCounts.credits += 1;
+        }
+      }
+    }
+
+    if (Array.isArray(body.bills)) {
+      for (const item of body.bills) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const key = sanitizeDocKey(String(rec.billNo ?? ''), 64);
+        if (!key || store.bills[key]) continue;
+        store.bills[key] = {
+          ...rec,
+          billNo: key,
+          createdAtMillis: typeof rec.createdAtMillis === 'number' ? rec.createdAtMillis : Date.now(),
+        };
+        restoredCounts.bills += 1;
+      }
+    }
+
+    if (Array.isArray(body.inventory)) {
+      for (const item of body.inventory) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const key = sanitizeDocKey(String(rec.id ?? ''), 128);
+        if (!key || store.inventory[key]) continue;
+        store.inventory[key] = {
+          ...rec,
+          id: key,
+          createdAtMillis: typeof rec.createdAtMillis === 'number' ? rec.createdAtMillis : Date.now(),
+        };
+        restoredCounts.inventory += 1;
+      }
+    }
+
+    if (Array.isArray(body.nalavariyam)) {
+      for (const item of body.nalavariyam) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const key = sanitizeDocKey(String(rec.id ?? ''), 128);
+        if (!key || store.nalavariyam[key]) continue;
+        store.nalavariyam[key] = {
+          ...rec,
+          id: key,
+          createdAtMillis: typeof rec.createdAtMillis === 'number' ? rec.createdAtMillis : Date.now(),
+        };
+        restoredCounts.nalavariyam += 1;
+      }
+    }
+
+    if (Array.isArray(body.attendance)) {
+      for (const item of body.attendance) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Partial<StaffAttendanceRecord>;
+        const key = sanitizeDocKey(String(rec.id ?? ''), 128);
+        if (
+          !key ||
+          store.attendance[key] ||
+          typeof rec.staffUsername !== 'string' ||
+          typeof rec.date !== 'string'
+        ) {
+          continue;
+        }
+        if (!isAdminUser && rec.staffUsername.trim().toLowerCase() !== currentStaffLower) {
+          continue;
+        }
+        store.attendance[key] = {
+          id: key,
+          staffUsername: rec.staffUsername,
+          staffName: typeof rec.staffName === 'string' ? rec.staffName : rec.staffUsername,
+          date: rec.date,
+          checkInTime: typeof rec.checkInTime === 'string' ? rec.checkInTime : '',
+          checkOutTime: typeof rec.checkOutTime === 'string' ? rec.checkOutTime : '',
+          status:
+            rec.status === 'Present' ||
+            rec.status === 'Half Day' ||
+            rec.status === 'Leave' ||
+            rec.status === 'Absent'
+              ? rec.status
+              : 'Present',
+          notes: typeof rec.notes === 'string' ? rec.notes : '',
+          markedBy: isAdminUser && rec.markedBy === 'admin' ? 'admin' : 'staff',
+          updatedAt:
+            typeof rec.updatedAt === 'string'
+              ? rec.updatedAt
+              : `${getTodayIstDate()} ${getNowIstTime()}`,
+          createdAtMillis: typeof rec.createdAtMillis === 'number' ? rec.createdAtMillis : Date.now(),
+        };
+        restoredCounts.attendance += 1;
+      }
+    }
+
+    if (isAdminUser && Array.isArray(body.payslips)) {
+      for (const item of body.payslips) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Partial<StaffPayslipRecord>;
+        const key = sanitizeDocKey(String(rec.id ?? ''), 128);
+        if (
+          !key ||
+          store.payslips[key] ||
+          typeof rec.staffUsername !== 'string' ||
+          typeof rec.month !== 'string'
+        ) {
+          continue;
+        }
+        store.payslips[key] = {
+          id: key,
+          payslipNo: typeof rec.payslipNo === 'string' ? rec.payslipNo : `PAY-${key}`,
+          staffUsername: rec.staffUsername,
+          staffName: typeof rec.staffName === 'string' ? rec.staffName : rec.staffUsername,
+          designation: typeof rec.designation === 'string' ? rec.designation : 'Counter Staff',
+          month: rec.month,
+          workedDays: typeof rec.workedDays === 'number' ? rec.workedDays : 0,
+          halfDays: typeof rec.halfDays === 'number' ? rec.halfDays : 0,
+          leaveDays: typeof rec.leaveDays === 'number' ? rec.leaveDays : 0,
+          totalWorkingDays: typeof rec.totalWorkingDays === 'number' ? rec.totalWorkingDays : 26,
+          basicSalary: typeof rec.basicSalary === 'number' ? rec.basicSalary : 0,
+          bonusAllowance: typeof rec.bonusAllowance === 'number' ? rec.bonusAllowance : 0,
+          deductions: typeof rec.deductions === 'number' ? rec.deductions : 0,
+          netSalary: typeof rec.netSalary === 'number' ? rec.netSalary : 0,
+          paymentStatus: rec.paymentStatus === 'Paid' ? 'Paid' : 'Pending',
+          paymentMode: typeof rec.paymentMode === 'string' ? rec.paymentMode : 'Cash at Counter',
+          paymentDate: typeof rec.paymentDate === 'string' ? rec.paymentDate : '',
+          remarks: typeof rec.remarks === 'string' ? rec.remarks : '',
+          issuedBy: typeof rec.issuedBy === 'string' ? rec.issuedBy : 'admin',
+          updatedAt:
+            typeof rec.updatedAt === 'string'
+              ? rec.updatedAt
+              : `${getTodayIstDate()} ${getNowIstTime()}`,
+          createdAtMillis: typeof rec.createdAtMillis === 'number' ? rec.createdAtMillis : Date.now(),
+        };
+        restoredCounts.payslips += 1;
+      }
+    }
+
+    if (
+      body.staffProfiles &&
+      typeof body.staffProfiles === 'object' &&
+      !Array.isArray(body.staffProfiles)
+    ) {
+      for (const [rawKey, rawVal] of Object.entries(
+        body.staffProfiles as Record<string, unknown>
+      )) {
+        const key = rawKey.trim().toLowerCase();
+        if (!key || !rawVal || typeof rawVal !== 'object') {
+          continue;
+        }
+        if (!isAdminUser && key !== currentStaffLower) {
+          continue;
+        }
+        const prof = rawVal as Partial<StaffEmployeeProfile>;
+        const existingProf = store.staffProfiles[key];
+        const hasIncomingProfile = Boolean(
+          (typeof prof.profileUpdatedAt === 'string' && prof.profileUpdatedAt) ||
+            (typeof prof.photoDataUrl === 'string' && prof.photoDataUrl)
+        );
+        if (existingProf && (existingProf.profileUpdatedAt || !hasIncomingProfile)) {
+          continue;
+        }
+        const photoCheck = sanitizeStaffPhotoDataUrl(prof.photoDataUrl);
+        store.staffProfiles[key] = {
+          username: typeof prof.username === 'string' ? prof.username : key,
+          fullName: typeof prof.fullName === 'string' ? prof.fullName.slice(0, 60) : key,
+          phone: typeof prof.phone === 'string' ? prof.phone.slice(0, 15) : '',
+          designation:
+            typeof prof.designation === 'string'
+              ? prof.designation.slice(0, 60)
+              : 'Counter Staff',
+          email: typeof prof.email === 'string' ? prof.email.slice(0, 160) : '',
+          dateOfBirth:
+            typeof prof.dateOfBirth === 'string' ? prof.dateOfBirth.slice(0, 20) : '',
+          joiningDate:
+            typeof prof.joiningDate === 'string' ? prof.joiningDate.slice(0, 20) : '',
+          bloodGroup:
+            typeof prof.bloodGroup === 'string' ? prof.bloodGroup.slice(0, 10) : '',
+          address: typeof prof.address === 'string' ? prof.address.slice(0, 240) : '',
+          emergencyContact:
+            typeof prof.emergencyContact === 'string'
+              ? prof.emergencyContact.slice(0, 20)
+              : '',
+          qualification:
+            typeof prof.qualification === 'string'
+              ? prof.qualification.slice(0, 80)
+              : '',
+          bio: typeof prof.bio === 'string' ? prof.bio.slice(0, 240) : '',
+          photoDataUrl: photoCheck.ok ? photoCheck.value : '',
+          profileUpdatedAt:
+            typeof prof.profileUpdatedAt === 'string' ? prof.profileUpdatedAt : '',
+        };
+        restoredCounts.staffProfiles += 1;
+      }
+    }
+
+    const totalRestored = Object.values(restoredCounts).reduce((a, b) => a + b, 0);
+    if (totalRestored > 0) {
+      writeWorkspace(store);
+    }
+
+    res.json({ ok: true, restoredCounts, totalRestored });
+  });
 
   app.put('/api/shop-data/inventory/:id', requireShopBearerAuth, (req, res) => {
     const key = sanitizeDocKey(req.params.id, 128);
@@ -1708,7 +2062,7 @@ async function startServer(): Promise<void> {
       const store = readWorkspace();
       const username = req.shopUser?.sub ?? '';
       const role = req.shopUser?.role ?? 'staff';
-      const staffProfile = resolveStaffMetadata(username);
+      const staffProfile = resolveStaffMetadata(username, store);
 
       const allAttendance = Object.values(store.attendance);
       const allPayslips = Object.values(store.payslips);
@@ -1734,6 +2088,160 @@ async function startServer(): Promise<void> {
         staffProfile,
         attendance,
         payslips,
+      });
+    }
+  );
+
+  app.put(
+    '/api/staff/profile',
+    requireShopBearerAuth,
+    (req: AuthenticatedShopRequest, res) => {
+      const username = req.shopUser?.sub ?? '';
+      if (!username) {
+        res.status(401).json({ error: 'Staff session missing.' });
+        return;
+      }
+
+      const body = req.body as
+        | {
+            fullName?: unknown;
+            phone?: unknown;
+            designation?: unknown;
+            email?: unknown;
+            dateOfBirth?: unknown;
+            joiningDate?: unknown;
+            bloodGroup?: unknown;
+            address?: unknown;
+            emergencyContact?: unknown;
+            qualification?: unknown;
+            bio?: unknown;
+            photoDataUrl?: unknown;
+          }
+        | undefined;
+
+      const fullName =
+        typeof body?.fullName === 'string' ? body.fullName.trim().slice(0, 60) : '';
+      if (fullName.length < 2) {
+        res.status(400).json({ error: 'Please enter your Full Name (min 2 letters).' });
+        return;
+      }
+
+      const rawPhone =
+        typeof body?.phone === 'string' ? body.phone.trim() : '';
+      const normalizedPhone = rawPhone ? normalizeServerIndianPhone(rawPhone) : '';
+      if (normalizedPhone && !/^[6-9]\d{9}$/.test(normalizedPhone)) {
+        res.status(400).json({
+          error: 'Please enter a valid 10-digit Indian mobile number.',
+        });
+        return;
+      }
+
+      const designation =
+        (typeof body?.designation === 'string' ? body.designation.trim() : '') ||
+        'Counter Staff';
+      const email =
+        typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+      if (email && !isValidEmail(email)) {
+        res.status(400).json({ error: 'Please enter a valid Email ID.' });
+        return;
+      }
+
+      const dateOfBirth =
+        typeof body?.dateOfBirth === 'string' ? body.dateOfBirth.trim() : '';
+      if (dateOfBirth && !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) {
+        res.status(400).json({ error: 'Invalid Date of Birth format.' });
+        return;
+      }
+
+      const joiningDate =
+        typeof body?.joiningDate === 'string' ? body.joiningDate.trim() : '';
+      if (joiningDate && !/^\d{4}-\d{2}-\d{2}$/.test(joiningDate)) {
+        res.status(400).json({ error: 'Invalid Joining Date format.' });
+        return;
+      }
+
+      const bloodGroup =
+        typeof body?.bloodGroup === 'string' ? body.bloodGroup.trim().slice(0, 12) : '';
+      const address =
+        typeof body?.address === 'string' ? body.address.trim().slice(0, 240) : '';
+      const rawEmergency =
+        typeof body?.emergencyContact === 'string' ? body.emergencyContact.trim() : '';
+      const emergencyContact = rawEmergency
+        ? normalizeServerIndianPhone(rawEmergency) || rawEmergency.slice(0, 20)
+        : '';
+      const qualification =
+        typeof body?.qualification === 'string'
+          ? body.qualification.trim().slice(0, 100)
+          : '';
+      const bio =
+        typeof body?.bio === 'string' ? body.bio.trim().slice(0, 240) : '';
+
+      const photoCheck = sanitizeStaffPhotoDataUrl(body?.photoDataUrl);
+      if (!photoCheck.ok) {
+        res.status(400).json({ error: photoCheck.error });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const store = readWorkspace();
+      const accounts = readStaffAccounts();
+      const existingIdx = accounts.findIndex(
+        (acc) => acc.username.toLowerCase() === username.toLowerCase()
+      );
+      const existingAccount = existingIdx >= 0 ? accounts[existingIdx] : undefined;
+
+      const canonicalUsername = existingAccount?.username || username;
+      const finalPhone = normalizedPhone || existingAccount?.phone || '';
+
+      const nextProfile: StaffEmployeeProfile = {
+        username: canonicalUsername,
+        fullName,
+        phone: finalPhone,
+        designation: designation.slice(0, 60),
+        email,
+        dateOfBirth,
+        joiningDate,
+        bloodGroup,
+        address,
+        emergencyContact,
+        qualification,
+        bio,
+        photoDataUrl: photoCheck.value,
+        profileUpdatedAt: nowIso,
+      };
+
+      store.staffProfiles[canonicalUsername.toLowerCase()] = nextProfile;
+      writeWorkspace(store);
+
+      if (existingAccount && existingIdx >= 0) {
+        const updatedAccounts = accounts.map((acc, idx) =>
+          idx === existingIdx
+            ? {
+                ...acc,
+                fullName: nextProfile.fullName,
+                phone: nextProfile.phone,
+                designation: nextProfile.designation,
+                email: nextProfile.email,
+                dateOfBirth: nextProfile.dateOfBirth,
+                joiningDate: nextProfile.joiningDate,
+                bloodGroup: nextProfile.bloodGroup,
+                address: nextProfile.address,
+                emergencyContact: nextProfile.emergencyContact,
+                qualification: nextProfile.qualification,
+                bio: nextProfile.bio,
+                photoDataUrl: nextProfile.photoDataUrl,
+                profileUpdatedAt: nextProfile.profileUpdatedAt,
+              }
+            : acc
+        );
+        writeStaffAccounts(updatedAccounts);
+      }
+
+      res.json({
+        profile: {
+          ...nextProfile,
+          baseSalary: existingAccount?.baseSalary ?? 0,
+        },
       });
     }
   );
@@ -1779,10 +2287,10 @@ async function startServer(): Promise<void> {
       }
 
       const nowTime = getNowIstTime();
-      const staffMeta = resolveStaffMetadata(username);
+      const store = readWorkspace();
+      const staffMeta = resolveStaffMetadata(username, store);
       const docId = sanitizeDocKey(`${staffMeta.username}__${requestedDate}`, 128);
 
-      const store = readWorkspace();
       const existing = store.attendance[docId];
       if (existing && existing.markedBy === 'admin' && req.shopUser?.role !== 'admin') {
         res.status(409).json({
@@ -1832,10 +2340,10 @@ async function startServer(): Promise<void> {
 
       const today = getTodayIstDate();
       const nowTime = getNowIstTime();
-      const staffMeta = resolveStaffMetadata(username);
+      const store = readWorkspace();
+      const staffMeta = resolveStaffMetadata(username, store);
       const docId = sanitizeDocKey(`${staffMeta.username}__${today}`, 128);
 
-      const store = readWorkspace();
       const existing = store.attendance[docId];
       if (!existing) {
         res.status(400).json({
@@ -1867,18 +2375,25 @@ async function startServer(): Promise<void> {
       res.setHeader('Cache-Control', 'no-store');
       const envStaffUser = (process.env.SHOP_STAFF_USERNAME ?? '').trim();
       const envStaffPass = process.env.SHOP_STAFF_PASSWORD ?? '';
-      const staffAccounts = readStaffAccounts().map(
-        ({ username, fullName, phone, designation, baseSalary, createdAt }) => ({
-          username,
-          fullName,
-          phone: phone || '',
-          designation: designation || 'Counter Staff',
-          baseSalary: typeof baseSalary === 'number' ? baseSalary : 0,
-          createdAt,
-        })
-      );
-
       const store = readWorkspace();
+      const staffAccounts = readStaffAccounts().map((acc) => {
+        const profile = buildStaffProfileRecord(
+          acc,
+          store.staffProfiles[acc.username.toLowerCase()],
+          acc.username
+        );
+        return {
+          ...profile,
+          baseSalary: typeof acc.baseSalary === 'number' ? acc.baseSalary : 0,
+          createdAt: acc.createdAt,
+        };
+      });
+
+      const envStaffActive = envStaffUser.length > 0 && envStaffPass.length > 0;
+      const envStaffProfile = envStaffActive
+        ? resolveStaffMetadata(envStaffUser, store)
+        : null;
+
       const attendance = Object.values(store.attendance).sort(
         (a, b) => b.date.localeCompare(a.date) || b.createdAtMillis - a.createdAtMillis
       );
@@ -1889,8 +2404,8 @@ async function startServer(): Promise<void> {
       res.json({
         todayIst: getTodayIstDate(),
         staffAccounts,
-        envStaffUsername:
-          envStaffUser.length > 0 && envStaffPass.length > 0 ? envStaffUser : null,
+        envStaffUsername: envStaffActive ? envStaffUser : null,
+        envStaffProfile,
         attendance,
         payslips,
       });

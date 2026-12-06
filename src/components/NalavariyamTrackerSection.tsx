@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useShopAuth } from '../context/ShopAuthContext';
 import {
   addYearsToIsoDate,
@@ -31,8 +31,14 @@ import {
   type NalavariyamStatus,
 } from '../utils/nalavariyamRecords';
 import {
+  loadPermanentVault,
+  mergeByIdPreserveAll,
+  saveVaultSectionPatch,
+} from '../utils/permanentVault';
+import {
   deleteNalavariyamOnServer,
   fetchShopWorkspace,
+  restoreWorkspaceSnapshotOnServer,
   saveNalavariyamOnServer,
 } from '../utils/shopWorkspaceApi';
 
@@ -68,28 +74,87 @@ export function NalavariyamTrackerSection() {
   const [filter, setFilter] = useState<RecordFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const reconciledCloudRef = useRef(false);
+
   useEffect(() => {
     if (isFirebaseShopOwner) {
+      let latestCloud: NalavariyamRecord[] = [];
+      let cloudLoaded = false;
+
+      const tryReconcile = async () => {
+        if (reconciledCloudRef.current || !cloudLoaded) return;
+        reconciledCloudRef.current = true;
+        const vault = loadPermanentVault();
+        let serverRecords: NalavariyamRecord[] = [];
+        if (shopBearerToken) {
+          try {
+            const ws = await fetchShopWorkspace(shopBearerToken);
+            serverRecords = ws.nalavariyam;
+          } catch {
+            // Ignore offline server error
+          }
+        }
+        const cloudSet = new Set(latestCloud.map((r) => r.id));
+        const localAndServer = mergeByIdPreserveAll(serverRecords, vault.nalavariyam);
+        const missingInCloud = localAndServer.filter((r) => !cloudSet.has(r.id));
+        if (missingInCloud.length > 0) {
+          await Promise.allSettled(
+            missingInCloud.map((rec) => createNalavariyamRecordInFirestore(rec))
+          );
+        }
+        if (shopBearerToken && latestCloud.length > 0) {
+          await restoreWorkspaceSnapshotOnServer(shopBearerToken, {
+            nalavariyam: latestCloud,
+          }).catch(() => {});
+        }
+      };
+
       const unsubscribe = subscribeToNalavariyamRecords((nextRecords) => {
-        setRecords(nextRecords);
+        latestCloud = nextRecords;
+        cloudLoaded = true;
+        const merged = mergeByIdPreserveAll(nextRecords, loadPermanentVault().nalavariyam);
+        setRecords(merged);
+        saveVaultSectionPatch({ nalavariyam: merged });
+        void tryReconcile();
       });
       return () => unsubscribe();
     }
 
     if (shopBearerToken) {
       let active = true;
+      const vault = loadPermanentVault();
+      if (vault.nalavariyam.length > 0) {
+        setRecords(vault.nalavariyam);
+      }
       fetchShopWorkspace(shopBearerToken)
         .then((ws) => {
-          if (active) setRecords(ws.nalavariyam);
+          if (!active) return;
+          const serverIds = new Set(ws.nalavariyam.map((r) => r.id));
+          const missingOnServer = vault.nalavariyam.filter((r) => !serverIds.has(r.id));
+          if (missingOnServer.length > 0) {
+            void restoreWorkspaceSnapshotOnServer(shopBearerToken, {
+              nalavariyam: missingOnServer,
+            }).catch(() => {});
+          }
+          const merged = mergeByIdPreserveAll(ws.nalavariyam, vault.nalavariyam);
+          setRecords(merged);
+          saveVaultSectionPatch({ nalavariyam: merged });
         })
         .catch(() => {
-          // Keep current state if offline
+          if (active && vault.nalavariyam.length > 0) {
+            setRecords(vault.nalavariyam);
+          }
         });
       return () => {
         active = false;
       };
     }
 
+    const vault = loadPermanentVault();
+    if (vault.nalavariyam.length > 0) {
+      setRecords(vault.nalavariyam);
+    }
     return undefined;
   }, [isFirebaseShopOwner, shopBearerToken]);
 
@@ -147,12 +212,16 @@ export function NalavariyamTrackerSection() {
 
     setSaving(true);
     try {
+      const withTs: NalavariyamRecord = { ...newRecord, createdAtMillis: Date.now() };
+      const nextList = mergeByIdPreserveAll([withTs], records);
+      saveVaultSectionPatch({ nalavariyam: nextList });
+      setRecords(nextList);
+
       if (isFirebaseShopOwner) {
-        await createNalavariyamRecordInFirestore(newRecord);
-      } else if (shopBearerToken) {
-        const withTs: NalavariyamRecord = { ...newRecord, createdAtMillis: Date.now() };
+        await createNalavariyamRecordInFirestore(withTs);
+      }
+      if (shopBearerToken) {
         await saveNalavariyamOnServer(shopBearerToken, withTs);
-        setRecords((prev) => [withTs, ...prev]);
       }
       setFormError(null);
       setCustomerName('');
@@ -209,13 +278,17 @@ export function NalavariyamTrackerSection() {
     };
 
     try {
+      const nextList = records.map((row) =>
+        row.id === updatedRecord.id ? updatedRecord : row
+      );
+      saveVaultSectionPatch({ nalavariyam: nextList });
+      setRecords(nextList);
+
       if (isFirebaseShopOwner) {
         await updateNalavariyamRecordInFirestore(updatedRecord);
-      } else if (shopBearerToken) {
+      }
+      if (shopBearerToken) {
         await saveNalavariyamOnServer(shopBearerToken, updatedRecord);
-        setRecords((prev) =>
-          prev.map((row) => (row.id === updatedRecord.id ? updatedRecord : row))
-        );
       }
       setFormError(null);
       setEditingId(null);
@@ -226,13 +299,21 @@ export function NalavariyamTrackerSection() {
   };
 
   const handleDeleteRow = async (id: string) => {
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      return;
+    }
     try {
       if (isFirebaseShopOwner) {
         await deleteNalavariyamRecordInFirestore(id);
-      } else if (shopBearerToken) {
-        await deleteNalavariyamOnServer(shopBearerToken, id);
-        setRecords((prev) => prev.filter((row) => row.id !== id));
       }
+      if (shopBearerToken) {
+        await deleteNalavariyamOnServer(shopBearerToken, id);
+      }
+      const nextList = records.filter((row) => row.id !== id);
+      saveVaultSectionPatch({ nalavariyam: nextList });
+      setRecords(nextList);
+      setConfirmDeleteId(null);
       if (editingId === id) {
         setEditingId(null);
         setEditDraft(null);
@@ -842,14 +923,33 @@ export function NalavariyamTrackerSection() {
                             >
                               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteRow(rec.id)}
-                              aria-label={`Delete record for ${rec.customerName}`}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-500"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
+                            {confirmDeleteId === rec.id ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteRow(rec.id)}
+                                  className="inline-flex h-8 items-center rounded-md bg-red-600 px-2 text-[11px] font-bold text-white"
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="inline-flex h-8 items-center rounded-md border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-600"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(rec.id)}
+                                aria-label={`Delete record for ${rec.customerName}`}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-500"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -1187,15 +1287,34 @@ export function NalavariyamTrackerSection() {
                                   >
                                     <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleDeleteRow(rec.id)}
-                                    aria-label={`Delete record for ${rec.customerName}`}
-                                    title="Remove record"
-                                    className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-700"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                  </button>
+                                  {confirmDeleteId === rec.id ? (
+                                    <span className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleDeleteRow(rec.id)}
+                                        className="rounded bg-red-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-red-700"
+                                      >
+                                        Confirm
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteId(null)}
+                                        className="rounded border border-slate-200 bg-white px-1.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteId(rec.id)}
+                                      aria-label={`Delete record for ${rec.customerName}`}
+                                      title="Remove record"
+                                      className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                    </button>
+                                  )}
                                 </div>
                               </td>
                             </tr>

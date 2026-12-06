@@ -2,14 +2,19 @@ import {
   AlertCircle,
   Briefcase,
   CalendarCheck2,
+  CalendarDays,
   Check,
   CheckCircle2,
   Copy,
   Download,
+  Droplets,
   Eye,
   EyeOff,
   FileSpreadsheet,
+  GraduationCap,
   KeyRound,
+  Mail,
+  MapPin,
   MessageSquare,
   Pencil,
   Phone,
@@ -19,11 +24,12 @@ import {
   Send,
   ShieldCheck,
   Trash2,
+  UserCircle2,
   Users,
   X,
   XCircle,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useShopAuth } from '../context/ShopAuthContext';
 import {
   downloadPrintablePayslipHtml,
@@ -31,19 +37,70 @@ import {
   formatMonthLabel,
 } from '../utils/payslipDocument';
 import {
+  loadPermanentVault,
+  mergeByIdPreserveAll,
+  saveVaultSectionPatch,
+} from '../utils/permanentVault';
+import {
+  deleteStaffAttendanceInFirestore,
+  deleteStaffPayslipInFirestore,
+  subscribeToShopStaffProfilesFirestore,
+  subscribeToStaffAttendanceFirestore,
+  subscribeToStaffPayslipsFirestore,
+  upsertShopStaffProfileInFirestore,
+  upsertStaffAttendanceInFirestore,
+  upsertStaffPayslipInFirestore,
+} from '../utils/shopStaffFirestore';
+import {
   deleteAdminAttendanceRecord,
   deleteAdminPayslipRecord,
   deleteStaffAccount,
   fetchAdminPayrollOverview,
+  restoreWorkspaceSnapshotOnServer,
   saveAdminAttendanceRecord,
   saveAdminPayslipRecord,
   saveStaffAccount,
   type AttendanceStatus,
   type StaffAccountSummary,
   type StaffAttendanceRecord,
+  type StaffEmployeeProfile,
   type StaffPayslipRecord,
 } from '../utils/shopWorkspaceApi';
 import { PayslipPrintModal } from './PayslipPrintModal';
+
+function mergeStaffProfilesMap(
+  primary: Record<string, StaffEmployeeProfile>,
+  secondary: Record<string, StaffEmployeeProfile>
+): Record<string, StaffEmployeeProfile> {
+  const merged: Record<string, StaffEmployeeProfile> = { ...secondary };
+  for (const [key, p] of Object.entries(primary)) {
+    const existing = merged[key];
+    if (!existing) {
+      merged[key] = p;
+      continue;
+    }
+    const pHasDetails = Boolean(p.profileUpdatedAt || p.photoDataUrl || p.email || p.address);
+    const eHasDetails = Boolean(
+      existing.profileUpdatedAt || existing.photoDataUrl || existing.email || existing.address
+    );
+    if (pHasDetails || !eHasDetails) {
+      merged[key] = {
+        ...existing,
+        ...p,
+        photoDataUrl: p.photoDataUrl || existing.photoDataUrl || '',
+        profileUpdatedAt: p.profileUpdatedAt || existing.profileUpdatedAt || '',
+      };
+    }
+  }
+  return merged;
+}
+
+function getStaffInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'ST';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
+}
 
 type AdminPayrollTab = 'accounts' | 'attendance' | 'salary';
 type MatrixBoxMode =
@@ -123,6 +180,7 @@ interface IssuedStaffMessageState {
 export function AdminStaffPayrollSection() {
   const {
     isAdmin,
+    isFirebaseShopOwner,
     shopBearerToken,
     shopAuthSetupRequired,
     shopServerAvailable,
@@ -161,20 +219,29 @@ export function AdminStaffPayrollSection() {
 
   const [staffAccounts, setStaffAccounts] = useState<StaffAccountSummary[]>([]);
   const [envStaffUsername, setEnvStaffUsername] = useState<string | null>(null);
+  const [envStaffProfile, setEnvStaffProfile] = useState<StaffEmployeeProfile | null>(null);
   const [attendanceRecords, setAttendanceRecords] = useState<StaffAttendanceRecord[]>([]);
   const [payslips, setPayslips] = useState<StaffPayslipRecord[]>([]);
+  const [viewingProfile, setViewingProfile] = useState<
+    StaffAccountSummary | StaffEmployeeProfile | null
+  >(null);
 
-  // Tab 1: Staff Account Form
+  // Tab 1: Staff Account Form (No Monthly Salary during ID creation)
   const [editingStaffUsername, setEditingStaffUsername] = useState<string | null>(null);
   const [staffUsernameInput, setStaffUsernameInput] = useState('');
   const [staffFullNameInput, setStaffFullNameInput] = useState('');
   const [staffPhoneInput, setStaffPhoneInput] = useState('');
   const [staffDesignationInput, setStaffDesignationInput] = useState('Counter Staff');
-  const [staffBaseSalaryInput, setStaffBaseSalaryInput] = useState('');
   const [staffPasswordInput, setStaffPasswordInput] = useState('');
   const [showStaffPassword, setShowStaffPassword] = useState(false);
   const [savingStaff, setSavingStaff] = useState(false);
   const [deletingStaff, setDeletingStaff] = useState<string | null>(null);
+  const [confirmDeleteStaffUsername, setConfirmDeleteStaffUsername] = useState<string | null>(
+    null
+  );
+  const [confirmDeleteAttendanceId, setConfirmDeleteAttendanceId] = useState<string | null>(null);
+  const [confirmDeletePayslipId, setConfirmDeletePayslipId] = useState<string | null>(null);
+  const reconciledStaffCloudRef = useRef(false);
   const [lastIssuedStaffMessage, setLastIssuedStaffMessage] =
     useState<IssuedStaffMessageState | null>(null);
   const [copiedStaffMsg, setCopiedStaffMsg] = useState(false);
@@ -222,7 +289,7 @@ export function AdminStaffPayrollSection() {
       username: acc.username,
       fullName: acc.fullName,
       designation: acc.designation || 'Counter Staff',
-      baseSalary: acc.baseSalary ?? 0,
+      photoDataUrl: acc.photoDataUrl || '',
     }));
     if (
       envStaffUsername &&
@@ -230,25 +297,95 @@ export function AdminStaffPayrollSection() {
     ) {
       list.push({
         username: envStaffUsername,
-        fullName: envStaffUsername,
-        designation: 'Counter Staff',
-        baseSalary: 0,
+        fullName: envStaffProfile?.fullName || envStaffUsername,
+        designation: envStaffProfile?.designation || 'Counter Staff',
+        photoDataUrl: envStaffProfile?.photoDataUrl || '',
       });
     }
     return list;
-  }, [staffAccounts, envStaffUsername]);
+  }, [staffAccounts, envStaffUsername, envStaffProfile]);
 
   const loadOverview = useCallback(async () => {
     if (!shopBearerToken) return;
     setLoading(true);
     setError(null);
+    const vault = loadPermanentVault();
     try {
       const data = await fetchAdminPayrollOverview(shopBearerToken);
       setTodayIst(data.todayIst);
-      setStaffAccounts(data.staffAccounts);
+
+      const serverProfiles: Record<string, StaffEmployeeProfile> = {};
+      for (const acc of data.staffAccounts) {
+        serverProfiles[acc.username.toLowerCase()] = {
+          username: acc.username,
+          fullName: acc.fullName,
+          phone: acc.phone ?? '',
+          designation: acc.designation ?? 'Counter Staff',
+          email: acc.email ?? '',
+          dateOfBirth: acc.dateOfBirth ?? '',
+          joiningDate: acc.joiningDate ?? '',
+          bloodGroup: acc.bloodGroup ?? '',
+          address: acc.address ?? '',
+          emergencyContact: acc.emergencyContact ?? '',
+          qualification: acc.qualification ?? '',
+          bio: acc.bio ?? '',
+          photoDataUrl: acc.photoDataUrl ?? '',
+          profileUpdatedAt: acc.profileUpdatedAt ?? '',
+        };
+      }
+      if (data.envStaffProfile) {
+        serverProfiles[data.envStaffProfile.username.toLowerCase()] = data.envStaffProfile;
+      }
+
+      const mergedProfiles = mergeStaffProfilesMap(serverProfiles, vault.staffProfiles);
+      const mergedAttendance = mergeByIdPreserveAll(data.attendance, vault.attendance);
+      const mergedPayslips = mergeByIdPreserveAll(data.payslips, vault.payslips);
+
+      const serverAttIds = new Set(data.attendance.map((r) => r.id));
+      const missingAtt = vault.attendance.filter((r) => !serverAttIds.has(r.id));
+      const serverPayIds = new Set(data.payslips.map((p) => p.id));
+      const missingPay = vault.payslips.filter((p) => !serverPayIds.has(p.id));
+      const missingProfiles: Record<string, StaffEmployeeProfile> = {};
+      for (const [k, vp] of Object.entries(vault.staffProfiles)) {
+        const sp = serverProfiles[k];
+        if (!sp || (!sp.profileUpdatedAt && vp.profileUpdatedAt) || (!sp.photoDataUrl && vp.photoDataUrl)) {
+          missingProfiles[k] = vp;
+        }
+      }
+
+      if (
+        missingAtt.length > 0 ||
+        missingPay.length > 0 ||
+        Object.keys(missingProfiles).length > 0
+      ) {
+        void restoreWorkspaceSnapshotOnServer(shopBearerToken, {
+          attendance: missingAtt,
+          payslips: missingPay,
+          staffProfiles: missingProfiles,
+        }).catch(() => {});
+      }
+
+      const enrichedAccounts = data.staffAccounts.map((acc) => {
+        const mp = mergedProfiles[acc.username.toLowerCase()];
+        return mp ? { ...acc, ...mp } : acc;
+      });
+      const enrichedEnvProfile =
+        data.envStaffProfile &&
+        mergedProfiles[data.envStaffProfile.username.toLowerCase()]
+          ? mergedProfiles[data.envStaffProfile.username.toLowerCase()]
+          : data.envStaffProfile;
+
+      setStaffAccounts(enrichedAccounts);
       setEnvStaffUsername(data.envStaffUsername);
-      setAttendanceRecords(data.attendance);
-      setPayslips(data.payslips);
+      setEnvStaffProfile(enrichedEnvProfile);
+      setAttendanceRecords(mergedAttendance);
+      setPayslips(mergedPayslips);
+      saveVaultSectionPatch({
+        attendance: mergedAttendance,
+        payslips: mergedPayslips,
+        staffProfiles: mergedProfiles,
+      });
+
       if (data.todayIst) {
         setAttDate((prev) => prev || data.todayIst);
         setRollCallDate((prev) => prev || data.todayIst);
@@ -257,6 +394,8 @@ export function AdminStaffPayrollSection() {
         setPayMonth((prev) => prev || data.todayIst.slice(0, 7));
       }
     } catch (err) {
+      if (vault.attendance.length > 0) setAttendanceRecords(vault.attendance);
+      if (vault.payslips.length > 0) setPayslips(vault.payslips);
       setError(
         err instanceof Error ? err.message : 'Unable to load staff & payroll data.'
       );
@@ -270,6 +409,101 @@ export function AdminStaffPayrollSection() {
       void loadOverview();
     }
   }, [isAdmin, shopBearerToken, loadOverview]);
+
+  useEffect(() => {
+    if (!isAdmin || !isFirebaseShopOwner) return undefined;
+
+    let cloudAttendance: StaffAttendanceRecord[] = [];
+    let cloudPayslips: StaffPayslipRecord[] = [];
+    let cloudProfiles: Record<string, StaffEmployeeProfile> = {};
+    let attLoaded = false;
+    let payLoaded = false;
+    let profLoaded = false;
+
+    const tryReconcileStaffCloud = async () => {
+      if (reconciledStaffCloudRef.current || !attLoaded || !payLoaded || !profLoaded) return;
+      reconciledStaffCloudRef.current = true;
+      const vault = loadPermanentVault();
+
+      const cloudAttSet = new Set(cloudAttendance.map((r) => r.id));
+      const missingAttCloud = vault.attendance.filter((r) => !cloudAttSet.has(r.id));
+
+      const cloudPaySet = new Set(cloudPayslips.map((p) => p.id));
+      const missingPayCloud = vault.payslips.filter((p) => !cloudPaySet.has(p.id));
+
+      const missingProfCloud = Object.values(vault.staffProfiles).filter((vp) => {
+        const cp = cloudProfiles[vp.username.toLowerCase()];
+        return !cp || (!cp.profileUpdatedAt && vp.profileUpdatedAt);
+      });
+
+      if (missingAttCloud.length > 0 || missingPayCloud.length > 0 || missingProfCloud.length > 0) {
+        await Promise.allSettled([
+          ...missingAttCloud.map((r) => upsertStaffAttendanceInFirestore(r, false)),
+          ...missingPayCloud.map((p) => upsertStaffPayslipInFirestore(p, false)),
+          ...missingProfCloud.map((vp) =>
+            upsertShopStaffProfileInFirestore(
+              vp,
+              Boolean(cloudProfiles[vp.username.toLowerCase()])
+            )
+          ),
+        ]);
+      }
+
+      if (
+        shopBearerToken &&
+        (cloudAttendance.length > 0 ||
+          cloudPayslips.length > 0 ||
+          Object.keys(cloudProfiles).length > 0)
+      ) {
+        await restoreWorkspaceSnapshotOnServer(shopBearerToken, {
+          attendance: cloudAttendance,
+          payslips: cloudPayslips,
+          staffProfiles: cloudProfiles,
+        }).catch(() => {});
+      }
+    };
+
+    const unsubAtt = subscribeToStaffAttendanceFirestore((nextAtt) => {
+      cloudAttendance = nextAtt;
+      attLoaded = true;
+      const merged = mergeByIdPreserveAll(nextAtt, loadPermanentVault().attendance);
+      setAttendanceRecords(merged);
+      saveVaultSectionPatch({ attendance: merged });
+      void tryReconcileStaffCloud();
+    });
+
+    const unsubPay = subscribeToStaffPayslipsFirestore((nextPay) => {
+      cloudPayslips = nextPay;
+      payLoaded = true;
+      const merged = mergeByIdPreserveAll(nextPay, loadPermanentVault().payslips);
+      setPayslips(merged);
+      saveVaultSectionPatch({ payslips: merged });
+      void tryReconcileStaffCloud();
+    });
+
+    const unsubProf = subscribeToShopStaffProfilesFirestore((nextProfs) => {
+      cloudProfiles = nextProfs;
+      profLoaded = true;
+      const mergedProfiles = mergeStaffProfilesMap(
+        nextProfs,
+        loadPermanentVault().staffProfiles
+      );
+      saveVaultSectionPatch({ staffProfiles: mergedProfiles });
+      setStaffAccounts((prev) =>
+        prev.map((acc) => {
+          const mp = mergedProfiles[acc.username.toLowerCase()];
+          return mp ? { ...acc, ...mp } : acc;
+        })
+      );
+      void tryReconcileStaffCloud();
+    });
+
+    return () => {
+      unsubAtt();
+      unsubPay();
+      unsubProf();
+    };
+  }, [isAdmin, isFirebaseShopOwner, shopBearerToken]);
 
   useEffect(() => {
     if (staffOptions.length > 0) {
@@ -459,7 +693,6 @@ export function AdminStaffPayrollSection() {
         fullName: staffFullNameInput.trim() || cleanUser,
         phone: cleanPhone,
         designation: staffDesignationInput.trim() || 'Counter Staff',
-        baseSalary: Number.parseFloat(staffBaseSalaryInput || '0') || 0,
         ...(issuedPassword ? { password: issuedPassword } : {}),
       });
       setStaffAccounts((prev) => {
@@ -499,7 +732,6 @@ export function AdminStaffPayrollSection() {
       setStaffFullNameInput('');
       setStaffPhoneInput('');
       setStaffDesignationInput('Counter Staff');
-      setStaffBaseSalaryInput('');
       setStaffPasswordInput('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save staff account.');
@@ -514,7 +746,6 @@ export function AdminStaffPayrollSection() {
     setStaffFullNameInput(acc.fullName);
     setStaffPhoneInput(acc.phone || '');
     setStaffDesignationInput(acc.designation || 'Counter Staff');
-    setStaffBaseSalaryInput(acc.baseSalary ? String(acc.baseSalary) : '');
     setStaffPasswordInput('');
     setError(null);
     setSuccess(null);
@@ -522,6 +753,10 @@ export function AdminStaffPayrollSection() {
 
   const handleRemoveStaff = async (username: string) => {
     if (!shopBearerToken) return;
+    if (confirmDeleteStaffUsername !== username) {
+      setConfirmDeleteStaffUsername(username);
+      return;
+    }
     setDeletingStaff(username);
     setError(null);
     setSuccess(null);
@@ -530,6 +765,7 @@ export function AdminStaffPayrollSection() {
       setStaffAccounts((prev) =>
         prev.filter((item) => item.username.toLowerCase() !== username.toLowerCase())
       );
+      setConfirmDeleteStaffUsername(null);
       if (editingStaffUsername?.toLowerCase() === username.toLowerCase()) {
         setEditingStaffUsername(null);
         setStaffUsernameInput('');
@@ -555,6 +791,7 @@ export function AdminStaffPayrollSection() {
       (s) => s.username.toLowerCase() === attStaffUsername.toLowerCase()
     );
     const recordId = `${attStaffUsername.replace(/[^a-zA-Z0-9_-]/g, '-')}__${attDate}`;
+    const alreadyExists = attendanceRecords.some((item) => item.id === recordId);
     setSavingAttendance(true);
     setError(null);
     setSuccess(null);
@@ -569,10 +806,14 @@ export function AdminStaffPayrollSection() {
         status: attStatus,
         notes: attNotes.trim(),
       });
-      setAttendanceRecords((prev) => {
-        const filtered = prev.filter((item) => item.id !== saved.id);
-        return [saved, ...filtered].sort((a, b) => b.date.localeCompare(a.date));
-      });
+      const nextAtt = mergeByIdPreserveAll([saved], attendanceRecords).sort((a, b) =>
+        b.date.localeCompare(a.date)
+      );
+      setAttendanceRecords(nextAtt);
+      saveVaultSectionPatch({ attendance: nextAtt });
+      if (isFirebaseShopOwner) {
+        await upsertStaffAttendanceInFirestore(saved, alreadyExists).catch(() => {});
+      }
       setSuccess(
         `Saved ${saved.status} attendance for ${saved.staffName} on ${saved.date}.`
       );
@@ -584,13 +825,23 @@ export function AdminStaffPayrollSection() {
     }
   };
 
-  const handleDeleteAttendance = async (id: string) => {
+  const handleDeleteAttendance = async (id: string, bypassConfirm = false) => {
     if (!shopBearerToken) return;
+    if (!bypassConfirm && confirmDeleteAttendanceId !== id) {
+      setConfirmDeleteAttendanceId(id);
+      return;
+    }
     setError(null);
     setSuccess(null);
     try {
       await deleteAdminAttendanceRecord(shopBearerToken, id);
-      setAttendanceRecords((prev) => prev.filter((item) => item.id !== id));
+      if (isFirebaseShopOwner) {
+        await deleteStaffAttendanceInFirestore(id).catch(() => {});
+      }
+      const nextAtt = attendanceRecords.filter((item) => item.id !== id);
+      setAttendanceRecords(nextAtt);
+      saveVaultSectionPatch({ attendance: nextAtt });
+      setConfirmDeleteAttendanceId(null);
       setSuccess('Attendance entry removed.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to delete attendance entry.');
@@ -622,10 +873,14 @@ export function AdminStaffPayrollSection() {
         status: nextStatus,
         notes: existing?.notes || '',
       });
-      setAttendanceRecords((prev) => {
-        const filtered = prev.filter((item) => item.id !== saved.id);
-        return [saved, ...filtered].sort((a, b) => b.date.localeCompare(a.date));
-      });
+      const nextAtt = mergeByIdPreserveAll([saved], attendanceRecords).sort((a, b) =>
+        b.date.localeCompare(a.date)
+      );
+      setAttendanceRecords(nextAtt);
+      saveVaultSectionPatch({ attendance: nextAtt });
+      if (isFirebaseShopOwner) {
+        await upsertStaffAttendanceInFirestore(saved, Boolean(existing)).catch(() => {});
+      }
       setSuccess(
         `Updated ${saved.staffName} (${saved.date}) as ${saved.status.toUpperCase()}.`
       );
@@ -664,7 +919,7 @@ export function AdminStaffPayrollSection() {
       const key = `${staff.username}__${dayStr}`;
       setQuickMarkingKey(key);
       try {
-        await handleDeleteAttendance(rec.id);
+        await handleDeleteAttendance(rec.id, true);
       } finally {
         setQuickMarkingKey(null);
       }
@@ -687,15 +942,15 @@ export function AdminStaffPayrollSection() {
 
   const handleFillFromAttendance = () => {
     if (!payStaffUsername) return;
-    const staffMeta = staffOptions.find(
-      (s) => s.username.toLowerCase() === payStaffUsername.toLowerCase()
-    );
     const stats = computeMonthlyStatsForStaff(payStaffUsername, payMonth);
     setPayWorkedDays(String(stats.present));
     setPayHalfDays(String(stats.halfDay));
     setPayLeaveDays(String(stats.leaveOrAbsent));
-    if (staffMeta && staffMeta.baseSalary > 0) {
-      setPayBasicSalary(String(staffMeta.baseSalary));
+    const latestSlip = payslips.find(
+      (s) => s.staffUsername.toLowerCase() === payStaffUsername.toLowerCase()
+    );
+    if (!payBasicSalary && latestSlip && latestSlip.basicSalary > 0) {
+      setPayBasicSalary(String(latestSlip.basicSalary));
     }
     if (!payslipNo) {
       setPayslipNo(
@@ -724,6 +979,7 @@ export function AdminStaffPayrollSection() {
     setError(null);
     setSuccess(null);
     try {
+      const alreadyExists = payslips.some((item) => item.id === recordId);
       const saved = await saveAdminPayslipRecord(shopBearerToken, {
         id: recordId,
         payslipNo: cleanSlipNo,
@@ -744,10 +1000,14 @@ export function AdminStaffPayrollSection() {
         paymentDate: payDate || todayIst,
         remarks: payRemarks.trim(),
       });
-      setPayslips((prev) => {
-        const filtered = prev.filter((item) => item.id !== saved.id);
-        return [saved, ...filtered].sort((a, b) => b.month.localeCompare(a.month));
-      });
+      const nextPayslips = mergeByIdPreserveAll([saved], payslips).sort((a, b) =>
+        b.month.localeCompare(a.month)
+      );
+      setPayslips(nextPayslips);
+      saveVaultSectionPatch({ payslips: nextPayslips });
+      if (isFirebaseShopOwner) {
+        await upsertStaffPayslipInFirestore(saved, alreadyExists).catch(() => {});
+      }
       setSuccess(
         `Pay Slip #${saved.payslipNo} saved for ${saved.staffName} (${formatMonthLabel(
           saved.month
@@ -786,11 +1046,21 @@ export function AdminStaffPayrollSection() {
 
   const handleDeletePayslip = async (id: string) => {
     if (!shopBearerToken) return;
+    if (confirmDeletePayslipId !== id) {
+      setConfirmDeletePayslipId(id);
+      return;
+    }
     setError(null);
     setSuccess(null);
     try {
       await deleteAdminPayslipRecord(shopBearerToken, id);
-      setPayslips((prev) => prev.filter((item) => item.id !== id));
+      if (isFirebaseShopOwner) {
+        await deleteStaffPayslipInFirestore(id).catch(() => {});
+      }
+      const nextPayslips = payslips.filter((item) => item.id !== id);
+      setPayslips(nextPayslips);
+      saveVaultSectionPatch({ payslips: nextPayslips });
+      setConfirmDeletePayslipId(null);
       if (editingPayslipId === id) {
         setEditingPayslipId(null);
       }
@@ -1297,7 +1567,6 @@ export function AdminStaffPayrollSection() {
                           setStaffFullNameInput('');
                           setStaffPhoneInput('');
                           setStaffDesignationInput('Counter Staff');
-                          setStaffBaseSalaryInput('');
                           setStaffPasswordInput('');
                         }}
                         className="text-xs font-semibold text-blue-700 hover:underline"
@@ -1367,41 +1636,21 @@ export function AdminStaffPayrollSection() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label
-                        htmlFor="staff-mgmt-role"
-                        className="block text-xs font-semibold text-slate-700"
-                      >
-                        Designation
-                      </label>
-                      <input
-                        id="staff-mgmt-role"
-                        type="text"
-                        value={staffDesignationInput}
-                        onChange={(e) => setStaffDesignationInput(e.target.value)}
-                        placeholder="Counter Operator"
-                        className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label
-                        htmlFor="staff-mgmt-salary"
-                        className="block text-xs font-semibold text-slate-700"
-                      >
-                        Monthly Salary (₹)
-                      </label>
-                      <input
-                        id="staff-mgmt-salary"
-                        type="number"
-                        min={0}
-                        step={100}
-                        value={staffBaseSalaryInput}
-                        onChange={(e) => setStaffBaseSalaryInput(e.target.value)}
-                        placeholder="e.g., 12000"
-                        className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 focus:border-slate-900 focus:outline-none"
-                      />
-                    </div>
+                  <div>
+                    <label
+                      htmlFor="staff-mgmt-role"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      Designation / Role
+                    </label>
+                    <input
+                      id="staff-mgmt-role"
+                      type="text"
+                      value={staffDesignationInput}
+                      onChange={(e) => setStaffDesignationInput(e.target.value)}
+                      placeholder="Counter Operator"
+                      className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                    />
                   </div>
 
                   <div>
@@ -1586,72 +1835,168 @@ export function AdminStaffPayrollSection() {
                       <div className="mt-4 space-y-3">
                         {staffAccounts.map((acc) => {
                           const stats = computeMonthlyStatsForStaff(acc.username, filterMonth);
+                          const hasProfile = Boolean(
+                            acc.photoDataUrl ||
+                              acc.profileUpdatedAt ||
+                              acc.email ||
+                              acc.address ||
+                              acc.joiningDate
+                          );
                           return (
                             <div
                               key={acc.username}
                               className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs"
                             >
-                              <div className="min-w-0">
-                                <p className="text-sm font-bold text-slate-900">
-                                  {acc.fullName}{' '}
-                                  <span className="font-mono text-xs font-semibold text-blue-700">
-                                    ({acc.username})
-                                  </span>
-                                </p>
-                                <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-600">
-                                  {acc.phone && (
-                                    <span className="inline-flex items-center gap-1 font-medium tabular-nums text-slate-800">
-                                      <Phone className="h-3 w-3 text-emerald-700" aria-hidden="true" />
-                                      +91 {acc.phone}
+                              <div className="flex min-w-0 items-center gap-3.5">
+                                {acc.photoDataUrl ? (
+                                  <img
+                                    src={acc.photoDataUrl}
+                                    alt={`${acc.fullName} photo`}
+                                    className="h-14 w-14 shrink-0 rounded-xl border border-emerald-300 object-cover shadow-2xs"
+                                  />
+                                ) : (
+                                  <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white font-display text-sm font-bold text-slate-600">
+                                    {getStaffInitials(acc.fullName)}
+                                  </div>
+                                )}
+
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <p className="text-sm font-bold text-slate-900">
+                                      {acc.fullName}{' '}
+                                      <span className="font-mono text-xs font-semibold text-blue-700">
+                                        ({acc.username})
+                                      </span>
+                                    </p>
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                        hasProfile
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : 'bg-slate-200 text-slate-600'
+                                      }`}
+                                    >
+                                      {hasProfile ? 'Profile Saved' : 'Profile Pending'}
                                     </span>
-                                  )}
-                                  {acc.phone && <span aria-hidden="true">·</span>}
-                                  <span>{acc.designation || 'Counter Staff'}</span>
-                                  <span aria-hidden="true">·</span>
-                                  <span>
-                                    Base Pay:{' '}
-                                    <strong className="tabular-nums text-slate-900">
-                                      ₹{formatInr(acc.baseSalary ?? 0)}
-                                    </strong>
-                                  </span>
-                                  <span aria-hidden="true">·</span>
-                                  <span>
-                                    {formatMonthLabel(filterMonth)}: {stats.present}P /{' '}
-                                    {stats.halfDay}H / {stats.leaveOrAbsent}L
-                                  </span>
-                                </p>
+                                  </div>
+                                  <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-600">
+                                    {acc.phone && (
+                                      <span className="inline-flex items-center gap-1 font-medium tabular-nums text-slate-800">
+                                        <Phone className="h-3 w-3 text-emerald-700" aria-hidden="true" />
+                                        +91 {acc.phone}
+                                      </span>
+                                    )}
+                                    {acc.phone && <span aria-hidden="true">·</span>}
+                                    <span>{acc.designation || 'Counter Staff'}</span>
+                                    {acc.email && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="inline-flex items-center gap-1">
+                                          <Mail className="h-3 w-3 text-blue-700" aria-hidden="true" />
+                                          {acc.email}
+                                        </span>
+                                      </>
+                                    )}
+                                    {acc.bloodGroup && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="font-semibold text-rose-700">
+                                          {acc.bloodGroup}
+                                        </span>
+                                      </>
+                                    )}
+                                    <span aria-hidden="true">·</span>
+                                    <span>
+                                      {formatMonthLabel(filterMonth)}: {stats.present}P /{' '}
+                                      {stats.halfDay}H / {stats.leaveOrAbsent}L
+                                    </span>
+                                  </p>
+                                </div>
                               </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => handleEditStaff(acc)}
-                                className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-slate-300 bg-white px-3 font-semibold text-slate-800 hover:bg-slate-100"
-                              >
-                                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>Edit</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={deletingStaff === acc.username}
-                                onClick={() => void handleRemoveStaff(acc.username)}
-                                className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-slate-200 bg-white px-3 font-semibold text-rose-700 hover:border-red-200 hover:bg-red-50 disabled:opacity-50"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>Remove</span>
-                              </button>
+
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingProfile(acc)}
+                                  className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-3 font-semibold text-blue-800 hover:bg-blue-100"
+                                >
+                                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>View Profile</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleEditStaff(acc)}
+                                  className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-slate-300 bg-white px-3 font-semibold text-slate-800 hover:bg-slate-100"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Edit</span>
+                                </button>
+                                {confirmDeleteStaffUsername === acc.username ? (
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={deletingStaff === acc.username}
+                                      onClick={() => void handleRemoveStaff(acc.username)}
+                                      className="inline-flex min-h-[36px] items-center rounded-md bg-rose-600 px-3 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+                                    >
+                                      Confirm Remove
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteStaffUsername(null)}
+                                      className="inline-flex min-h-[36px] items-center rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={deletingStaff === acc.username}
+                                    onClick={() => setConfirmDeleteStaffUsername(acc.username)}
+                                    className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-slate-200 bg-white px-3 font-semibold text-rose-700 hover:border-red-200 hover:bg-red-50 disabled:opacity-50"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Remove</span>
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
 
                       {envStaffUsername && (
-                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 text-xs">
-                          <p className="font-mono font-bold text-slate-900">
-                            {envStaffUsername}
-                          </p>
-                          <p className="mt-0.5 text-emerald-900">
-                            Environment secret Staff account (SHOP_STAFF_USERNAME)
-                          </p>
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 text-xs">
+                          <div className="flex items-center gap-3">
+                            {envStaffProfile?.photoDataUrl ? (
+                              <img
+                                src={envStaffProfile.photoDataUrl}
+                                alt={`${envStaffProfile.fullName} photo`}
+                                className="h-12 w-12 rounded-xl border border-emerald-300 object-cover"
+                              />
+                            ) : (
+                              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-emerald-300 bg-white font-display text-sm font-bold text-emerald-800">
+                                {getStaffInitials(envStaffProfile?.fullName || envStaffUsername)}
+                              </div>
+                            )}
+                            <div>
+                              <p className="font-mono font-bold text-slate-900">
+                                {envStaffProfile?.fullName || envStaffUsername} ({envStaffUsername})
+                              </p>
+                              <p className="mt-0.5 text-emerald-900">
+                                Environment secret Staff account (SHOP_STAFF_USERNAME)
+                              </p>
+                            </div>
+                          </div>
+                          {envStaffProfile && (
+                            <button
+                              type="button"
+                              onClick={() => setViewingProfile(envStaffProfile)}
+                              className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-emerald-300 bg-white px-3 font-semibold text-emerald-900 hover:bg-emerald-50"
+                            >
+                              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>View Profile</span>
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1751,13 +2096,26 @@ export function AdminStaffPayrollSection() {
                           >
                             <div>
                               <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0">
-                                  <p className="font-display truncate text-sm font-bold text-slate-950">
-                                    {staff.fullName}
-                                  </p>
-                                  <p className="mt-0.5 text-[11px] font-medium text-slate-600">
-                                    @{staff.username} · {staff.designation}
-                                  </p>
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  {staff.photoDataUrl ? (
+                                    <img
+                                      src={staff.photoDataUrl}
+                                      alt={`${staff.fullName} photo`}
+                                      className="h-10 w-10 shrink-0 rounded-xl border border-slate-300 object-cover"
+                                    />
+                                  ) : (
+                                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white font-display text-xs font-bold text-slate-600">
+                                      {getStaffInitials(staff.fullName)}
+                                    </div>
+                                  )}
+                                  <div className="min-w-0">
+                                    <p className="font-display truncate text-sm font-bold text-slate-950">
+                                      {staff.fullName}
+                                    </p>
+                                    <p className="mt-0.5 text-[11px] font-medium text-slate-600">
+                                      @{staff.username} · {staff.designation}
+                                    </p>
+                                  </div>
                                 </div>
                                 {rec ? (
                                   <span
@@ -2305,14 +2663,33 @@ export function AdminStaffPayrollSection() {
                                     >
                                       Edit
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleDeleteAttendance(rec.id)}
-                                      aria-label={`Delete attendance record ${rec.date}`}
-                                      className="text-slate-400 hover:text-rose-700"
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                    </button>
+                                    {confirmDeleteAttendanceId === rec.id ? (
+                                      <span className="inline-flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleDeleteAttendance(rec.id)}
+                                          className="rounded bg-rose-600 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-rose-700"
+                                        >
+                                          Confirm
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteAttendanceId(null)}
+                                          className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                                        >
+                                          Cancel
+                                        </button>
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteAttendanceId(rec.id)}
+                                        aria-label={`Delete attendance record ${rec.date}`}
+                                        className="text-slate-400 hover:text-rose-700"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                      </button>
+                                    )}
                                   </div>
                                 </td>
                               </tr>
@@ -2425,7 +2802,7 @@ export function AdminStaffPayrollSection() {
                         onClick={handleFillFromAttendance}
                         className="rounded-md bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
                       >
-                        Auto-Fill Days &amp; Base Pay
+                        Auto-Fill Attendance Days
                       </button>
                     </div>
                   )}
@@ -2768,14 +3145,33 @@ export function AdminStaffPayrollSection() {
                               <Download className="h-3 w-3" aria-hidden="true" />
                               <span>Download</span>
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeletePayslip(slip.id)}
-                              aria-label={`Delete payslip ${slip.payslipNo}`}
-                              className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-md border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-rose-700"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
+                            {confirmDeletePayslipId === slip.id ? (
+                              <span className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeletePayslip(slip.id)}
+                                  className="inline-flex min-h-[34px] items-center rounded-md bg-rose-600 px-2.5 text-[11px] font-bold text-white hover:bg-rose-700"
+                                >
+                                  Confirm Delete
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeletePayslipId(null)}
+                                  className="inline-flex min-h-[34px] items-center rounded-md border border-slate-300 bg-white px-2 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                                >
+                                  Cancel
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeletePayslipId(slip.id)}
+                                aria-label={`Delete payslip ${slip.payslipNo}`}
+                                className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-md border border-slate-200 bg-white text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-rose-700"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       ))}
@@ -2792,6 +3188,177 @@ export function AdminStaffPayrollSection() {
         payslip={previewPayslip}
         onClose={() => setPreviewPayslip(null)}
       />
+
+      {viewingProfile && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-staff-profile-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs print:hidden"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setViewingProfile(null);
+          }}
+        >
+          <div className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-900 px-5 py-4 text-white">
+              <div className="flex items-center gap-2">
+                <UserCircle2 className="h-5 w-5 text-emerald-400" aria-hidden="true" />
+                <h3
+                  id="admin-staff-profile-title"
+                  className="font-display text-base font-bold"
+                >
+                  Staff Employee Profile
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingProfile(null)}
+                aria-label="Close employee profile"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="p-5 sm:p-6 space-y-5 text-xs">
+              <div className="flex flex-wrap items-center gap-4">
+                {viewingProfile.photoDataUrl ? (
+                  <img
+                    src={viewingProfile.photoDataUrl}
+                    alt={`${viewingProfile.fullName} portrait`}
+                    className="h-24 w-24 rounded-2xl border-2 border-emerald-300 object-cover shadow-sm"
+                  />
+                ) : (
+                  <div className="flex h-24 w-24 items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 font-display text-2xl font-bold text-slate-600">
+                    {getStaffInitials(viewingProfile.fullName)}
+                  </div>
+                )}
+
+                <div className="min-w-0 space-y-1">
+                  <p className="font-display text-xl font-bold text-slate-950">
+                    {viewingProfile.fullName}
+                  </p>
+                  <p className="text-xs font-semibold text-blue-700">
+                    @{viewingProfile.username} · {viewingProfile.designation || 'Counter Staff'}
+                  </p>
+                  {viewingProfile.profileUpdatedAt ? (
+                    <p className="text-[11px] text-emerald-700 font-medium">
+                      Profile updated: {viewingProfile.profileUpdatedAt.slice(0, 10)}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-amber-700 font-medium">
+                      Staff has not filled full profile details yet
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+                    <Phone className="h-3 w-3 text-emerald-700" aria-hidden="true" />
+                    Mobile Number
+                  </span>
+                  <p className="mt-1 font-mono font-bold tabular-nums text-slate-900">
+                    {viewingProfile.phone ? `+91 ${viewingProfile.phone}` : 'Not added'}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+                    <Mail className="h-3 w-3 text-blue-700" aria-hidden="true" />
+                    Email ID
+                  </span>
+                  <p className="mt-1 font-semibold text-slate-900 break-all">
+                    {viewingProfile.email || 'Not added'}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+                    <CalendarDays className="h-3 w-3 text-slate-600" aria-hidden="true" />
+                    Date of Birth
+                  </span>
+                  <p className="mt-1 font-mono font-semibold tabular-nums text-slate-900">
+                    {viewingProfile.dateOfBirth || 'Not added'}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+                    <CalendarDays className="h-3 w-3 text-slate-600" aria-hidden="true" />
+                    Joining Date
+                  </span>
+                  <p className="mt-1 font-mono font-semibold tabular-nums text-slate-900">
+                    {viewingProfile.joiningDate || 'Not added'}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+                    <Droplets className="h-3 w-3 text-rose-600" aria-hidden="true" />
+                    Blood Group
+                  </span>
+                  <p className="mt-1 font-bold text-rose-700">
+                    {viewingProfile.bloodGroup || 'Not added'}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+                    <Phone className="h-3 w-3 text-amber-700" aria-hidden="true" />
+                    Emergency Contact
+                  </span>
+                  <p className="mt-1 font-mono font-semibold tabular-nums text-slate-900">
+                    {viewingProfile.emergencyContact || 'Not added'}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:col-span-2">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+                    <GraduationCap className="h-3 w-3 text-indigo-700" aria-hidden="true" />
+                    Qualification &amp; Skills
+                  </span>
+                  <p className="mt-1 font-semibold text-slate-900">
+                    {viewingProfile.qualification || 'Not added'}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:col-span-2">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+                    <MapPin className="h-3 w-3 text-slate-600" aria-hidden="true" />
+                    Residential Address
+                  </span>
+                  <p className="mt-1 text-slate-900">
+                    {viewingProfile.address || 'Not added'}
+                  </p>
+                </div>
+
+                {viewingProfile.bio && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:col-span-2">
+                    <span className="block text-[11px] font-semibold text-slate-500">
+                      About / Work Notes
+                    </span>
+                    <p className="mt-1 text-slate-800 leading-relaxed">
+                      {viewingProfile.bio}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end border-t border-slate-200 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setViewingProfile(null)}
+                  className="inline-flex min-h-[40px] items-center justify-center rounded-lg bg-slate-900 px-5 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  Close Profile
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

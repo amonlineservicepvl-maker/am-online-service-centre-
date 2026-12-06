@@ -93,7 +93,77 @@ export async function deleteShopBillOnServer(
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
   });
-  if (!res.ok) throw new Error('Failed to delete bill.');
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(
+      data.error || 'Saved bills are permanent and cannot be deleted.'
+    );
+  }
+}
+
+export async function restoreWorkspaceSnapshotOnServer(
+  token: string,
+  snapshot: {
+    credits?: Record<string, CustomerCreditRecord>;
+    bills?: SavedBillRecord[];
+    inventory?: ShopInventoryItem[];
+    nalavariyam?: NalavariyamRecord[];
+    attendance?: StaffAttendanceRecord[];
+    payslips?: StaffPayslipRecord[];
+    staffProfiles?: Record<string, StaffEmployeeProfile>;
+  }
+): Promise<{ totalRestored: number }> {
+  const res = await fetch('/api/shop-data/restore-snapshot', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(snapshot),
+  });
+  if (!res.ok) {
+    throw new Error('Unable to restore backup snapshot to server.');
+  }
+  const data = (await res.json()) as { totalRestored?: number };
+  return { totalRestored: Number(data.totalRestored ?? 0) };
+}
+
+export async function exportFullShopBackupFromServer(
+  token: string
+): Promise<{
+  credits: Record<string, CustomerCreditRecord>;
+  bills: SavedBillRecord[];
+  inventory: ShopInventoryItem[];
+  nalavariyam: NalavariyamRecord[];
+  attendance: StaffAttendanceRecord[];
+  payslips: StaffPayslipRecord[];
+  staffProfiles: Record<string, StaffEmployeeProfile>;
+}> {
+  const res = await fetch('/api/shop-data/export-backup', {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error('Unable to export shop backup from server.');
+  }
+  const data = (await res.json()) as {
+    credits?: Record<string, CustomerCreditRecord>;
+    bills?: SavedBillRecord[];
+    inventory?: ShopInventoryItem[];
+    nalavariyam?: NalavariyamRecord[];
+    attendance?: StaffAttendanceRecord[];
+    payslips?: StaffPayslipRecord[];
+    staffProfiles?: Record<string, StaffEmployeeProfile>;
+  };
+  return {
+    credits: data.credits && typeof data.credits === 'object' ? data.credits : {},
+    bills: Array.isArray(data.bills) ? data.bills : [],
+    inventory: Array.isArray(data.inventory) ? data.inventory : [],
+    nalavariyam: Array.isArray(data.nalavariyam) ? data.nalavariyam : [],
+    attendance: Array.isArray(data.attendance) ? data.attendance : [],
+    payslips: Array.isArray(data.payslips) ? data.payslips : [],
+    staffProfiles:
+      data.staffProfiles && typeof data.staffProfiles === 'object'
+        ? data.staffProfiles
+        : {},
+  };
 }
 
 export async function saveShopInventoryOnServer(
@@ -154,12 +224,40 @@ export async function deleteNalavariyamOnServer(
   if (!res.ok) throw new Error('Failed to delete Nalavariyam record.');
 }
 
+export interface StaffEmployeeProfile {
+  username: string;
+  fullName: string;
+  phone: string;
+  designation: string;
+  email: string;
+  dateOfBirth: string;
+  joiningDate: string;
+  bloodGroup: string;
+  address: string;
+  emergencyContact: string;
+  qualification: string;
+  bio: string;
+  photoDataUrl: string;
+  profileUpdatedAt: string;
+  baseSalary?: number;
+}
+
 export interface StaffAccountSummary {
   username: string;
   fullName: string;
   phone?: string;
   designation?: string;
   baseSalary?: number;
+  email?: string;
+  dateOfBirth?: string;
+  joiningDate?: string;
+  bloodGroup?: string;
+  address?: string;
+  emergencyContact?: string;
+  qualification?: string;
+  bio?: string;
+  photoDataUrl?: string;
+  profileUpdatedAt?: string;
   createdAt: string;
 }
 
@@ -272,12 +370,7 @@ export async function deleteStaffAccount(
 
 export async function fetchStaffPortalData(token: string): Promise<{
   todayIst: string;
-  staffProfile: {
-    username: string;
-    fullName: string;
-    designation: string;
-    baseSalary: number;
-  };
+  staffProfile: StaffEmployeeProfile;
   attendance: StaffAttendanceRecord[];
   payslips: StaffPayslipRecord[];
 }> {
@@ -290,12 +383,7 @@ export async function fetchStaffPortalData(token: string): Promise<{
   }
   const data = (await res.json()) as {
     todayIst: string;
-    staffProfile: {
-      username: string;
-      fullName: string;
-      designation: string;
-      baseSalary: number;
-    };
+    staffProfile: StaffEmployeeProfile;
     attendance?: StaffAttendanceRecord[];
     payslips?: StaffPayslipRecord[];
   };
@@ -305,6 +393,38 @@ export async function fetchStaffPortalData(token: string): Promise<{
     attendance: Array.isArray(data.attendance) ? data.attendance : [],
     payslips: Array.isArray(data.payslips) ? data.payslips : [],
   };
+}
+
+export async function saveStaffEmployeeProfile(
+  token: string,
+  input: {
+    fullName: string;
+    phone: string;
+    designation: string;
+    email: string;
+    dateOfBirth: string;
+    joiningDate: string;
+    bloodGroup: string;
+    address: string;
+    emergencyContact: string;
+    qualification: string;
+    bio: string;
+    photoDataUrl: string;
+  }
+): Promise<StaffEmployeeProfile> {
+  const res = await fetch('/api/staff/profile', {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    profile?: StaffEmployeeProfile;
+    error?: string;
+  };
+  if (!res.ok || !data.profile) {
+    throw new Error(data.error || 'Unable to save employee profile.');
+  }
+  return data.profile;
 }
 
 export async function staffMarkCheckIn(
@@ -349,6 +469,7 @@ export async function fetchAdminPayrollOverview(token: string): Promise<{
   todayIst: string;
   staffAccounts: StaffAccountSummary[];
   envStaffUsername: string | null;
+  envStaffProfile: StaffEmployeeProfile | null;
   attendance: StaffAttendanceRecord[];
   payslips: StaffPayslipRecord[];
 }> {
@@ -363,6 +484,7 @@ export async function fetchAdminPayrollOverview(token: string): Promise<{
     todayIst: string;
     staffAccounts?: StaffAccountSummary[];
     envStaffUsername?: string | null;
+    envStaffProfile?: StaffEmployeeProfile | null;
     attendance?: StaffAttendanceRecord[];
     payslips?: StaffPayslipRecord[];
   };
@@ -371,6 +493,7 @@ export async function fetchAdminPayrollOverview(token: string): Promise<{
     staffAccounts: Array.isArray(data.staffAccounts) ? data.staffAccounts : [],
     envStaffUsername:
       typeof data.envStaffUsername === 'string' ? data.envStaffUsername : null,
+    envStaffProfile: data.envStaffProfile ?? null,
     attendance: Array.isArray(data.attendance) ? data.attendance : [],
     payslips: Array.isArray(data.payslips) ? data.payslips : [],
   };

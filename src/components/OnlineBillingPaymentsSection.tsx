@@ -4,10 +4,12 @@ import {
   Check,
   CheckCircle2,
   ClipboardList,
+  Cloud,
   Copy,
   Download,
   ExternalLink,
   FilePlus2,
+  Lock,
   MessageCircle,
   MessageSquare,
   Pencil,
@@ -17,7 +19,9 @@ import {
   QrCode,
   ReceiptText,
   Save,
+  ShieldCheck,
   Trash2,
+  Upload,
   UserCheck,
   Users,
   X,
@@ -28,6 +32,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ChangeEvent,
   type Dispatch,
   type RefObject,
   type SetStateAction,
@@ -55,7 +60,6 @@ import {
 import {
   clearLegacyLocalCreditsAndBills,
   deleteCustomerCreditInFirestore,
-  deleteSavedBillInFirestore,
   loadLegacyLocalCreditsAndBills,
   sanitizeBillDocId,
   subscribeToCustomerCredits,
@@ -67,9 +71,18 @@ import {
   type SavedBillRecord,
 } from '../utils/customerCredits';
 import {
-  deleteShopBillOnServer,
+  downloadShopBackupJson,
+  loadPermanentVault,
+  mergeBillsPreserveAll,
+  mergeCreditsPreserveAll,
+  parseShopBackupJson,
+  saveVaultSectionPatch,
+} from '../utils/permanentVault';
+import {
   deleteShopCreditOnServer,
+  exportFullShopBackupFromServer,
   fetchShopWorkspace,
+  restoreWorkspaceSnapshotOnServer,
   saveShopBillOnServer,
   saveShopCreditOnServer,
 } from '../utils/shopWorkspaceApi';
@@ -141,6 +154,7 @@ export function OnlineBillingPaymentsSection({
     isFirebaseShopOwner,
     shopBearerToken,
     shopAdminUsername,
+    connectCloudOwnerSync,
     openLoginModal,
   } = useShopAuth();
   const [copiedPhone, setCopiedPhone] = useState<string | null>(null);
@@ -152,17 +166,80 @@ export function OnlineBillingPaymentsSection({
   const [customerRequests, setCustomerRequests] = useState<ServiceRequestRecord[]>([]);
   const [serviceEnquiries, setServiceEnquiries] = useState<ServiceEnquiryRecord[]>([]);
   const [isSavingBill, setIsSavingBill] = useState(false);
+  const [confirmDeleteCreditPhone, setConfirmDeleteCreditPhone] = useState<string | null>(null);
+  const [vaultNotice, setVaultNotice] = useState<string | null>(null);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const smsAnchorRef = useRef<HTMLAnchorElement | null>(null);
   const migratedLegacyRef = useRef(false);
+  const reconciledCloudRef = useRef(false);
 
   useEffect(() => {
     if (isFirebaseShopOwner) {
+      let latestFirestoreBills: SavedBillRecord[] = [];
+      let latestFirestoreCredits: Record<string, CustomerCreditRecord> = {};
+      let firstBillsLoaded = false;
+      let firstCreditsLoaded = false;
+
+      const tryReconcileWithServerAndVault = async () => {
+        if (reconciledCloudRef.current || !firstBillsLoaded || !firstCreditsLoaded) return;
+        reconciledCloudRef.current = true;
+        const vault = loadPermanentVault();
+        let serverBills: SavedBillRecord[] = [];
+        let serverCredits: Record<string, CustomerCreditRecord> = {};
+
+        if (shopBearerToken) {
+          try {
+            const ws = await fetchShopWorkspace(shopBearerToken);
+            serverBills = ws.bills;
+            serverCredits = ws.credits;
+          } catch {
+            // Ignore offline server error
+          }
+        }
+
+        const firestoreBillSet = new Set(latestFirestoreBills.map((b) => b.billNo));
+        const localAndServerBills = mergeBillsPreserveAll(serverBills, vault.bills);
+        const billsToUpload = localAndServerBills.filter((b) => !firestoreBillSet.has(b.billNo));
+
+        const localAndServerCredits = mergeCreditsPreserveAll(serverCredits, vault.credits);
+        const creditsToUpload = Object.values(localAndServerCredits).filter(
+          (c) => !latestFirestoreCredits[c.phone]
+        );
+
+        if (billsToUpload.length > 0 || creditsToUpload.length > 0) {
+          await Promise.allSettled([
+            ...billsToUpload.map((b) => upsertSavedBillInFirestore(b, false)),
+            ...creditsToUpload.map((c) => upsertCustomerCreditInFirestore(c, false)),
+          ]);
+        }
+
+        if (shopBearerToken && (latestFirestoreBills.length > 0 || Object.keys(latestFirestoreCredits).length > 0)) {
+          await restoreWorkspaceSnapshotOnServer(shopBearerToken, {
+            bills: latestFirestoreBills,
+            credits: latestFirestoreCredits,
+          }).catch(() => {});
+        }
+      };
+
       const unsubCredits = subscribeToCustomerCredits((map) => {
-        setCustomersMap(map);
+        latestFirestoreCredits = map;
+        firstCreditsLoaded = true;
+        const vault = loadPermanentVault();
+        const merged = mergeCreditsPreserveAll(map, vault.credits);
+        setCustomersMap(merged);
+        saveVaultSectionPatch({ credits: merged });
+        void tryReconcileWithServerAndVault();
       });
       const unsubBills = subscribeToSavedBills((bills) => {
-        setRecentBills(bills);
+        latestFirestoreBills = bills;
+        firstBillsLoaded = true;
+        const vault = loadPermanentVault();
+        const merged = mergeBillsPreserveAll(bills, vault.bills);
+        setRecentBills(merged);
+        saveVaultSectionPatch({ bills: merged });
+        void tryReconcileWithServerAndVault();
       });
       const unsubProfiles = subscribeToAllCustomerProfiles((profiles) => {
         setRegisteredCustomers(profiles);
@@ -199,16 +276,41 @@ export function OnlineBillingPaymentsSection({
       };
     }
 
+    reconciledCloudRef.current = false;
+
     if (shopBearerToken) {
       let active = true;
+      const vault = loadPermanentVault();
+      if (vault.bills.length > 0 || Object.keys(vault.credits).length > 0) {
+        setCustomersMap(vault.credits);
+        setRecentBills(vault.bills);
+      }
       fetchShopWorkspace(shopBearerToken)
-        .then((ws) => {
+        .then(async (ws) => {
           if (!active) return;
-          setCustomersMap(ws.credits);
-          setRecentBills(ws.bills);
+          const serverBillNos = new Set(ws.bills.map((b) => b.billNo));
+          const missingBills = vault.bills.filter((b) => !serverBillNos.has(b.billNo));
+          const missingCredits: Record<string, CustomerCreditRecord> = {};
+          for (const [phone, rec] of Object.entries(vault.credits)) {
+            if (!ws.credits[phone]) {
+              missingCredits[phone] = rec;
+            }
+          }
+          if (missingBills.length > 0 || Object.keys(missingCredits).length > 0) {
+            await restoreWorkspaceSnapshotOnServer(shopBearerToken, {
+              bills: missingBills,
+              credits: missingCredits,
+            }).catch(() => {});
+          }
+          if (!active) return;
+          const mergedBills = mergeBillsPreserveAll(ws.bills, vault.bills);
+          const mergedCredits = mergeCreditsPreserveAll(ws.credits, vault.credits);
+          setCustomersMap(mergedCredits);
+          setRecentBills(mergedBills);
+          saveVaultSectionPatch({ bills: mergedBills, credits: mergedCredits });
         })
         .catch(() => {
-          // Keep current state if offline
+          // Keep local vault data if server temporarily unreachable
         });
       return () => {
         active = false;
@@ -518,9 +620,11 @@ export function OnlineBillingPaymentsSection({
           if (existingBill.customerPhone !== normalizedCustomerPhone) {
             if (isFirebaseShopOwner) {
               await upsertCustomerCreditInFirestore(revertedRecord, true);
-            } else if (shopBearerToken) {
+            }
+            if (shopBearerToken) {
               await saveShopCreditOnServer(shopBearerToken, revertedRecord);
             }
+            saveVaultSectionPatch({ credits: nextMap });
           }
         }
 
@@ -553,11 +657,13 @@ export function OnlineBillingPaymentsSection({
             updatedCustomerRecord,
             customerAlreadyExists
           );
-        } else if (shopBearerToken) {
-          await saveShopCreditOnServer(shopBearerToken, updatedCustomerRecord);
-          nextMap[normalizedCustomerPhone] = updatedCustomerRecord;
-          setCustomersMap(nextMap);
         }
+        if (shopBearerToken) {
+          await saveShopCreditOnServer(shopBearerToken, updatedCustomerRecord);
+        }
+        nextMap[normalizedCustomerPhone] = updatedCustomerRecord;
+        setCustomersMap(nextMap);
+        saveVaultSectionPatch({ credits: nextMap });
         updatedPoints = newPointsBalance;
       }
 
@@ -580,19 +686,22 @@ export function OnlineBillingPaymentsSection({
       };
 
       const billExistsInDb = recentBills.some((b) => b.billNo === cleanBillNo);
+      const billWithTs: SavedBillRecord = {
+        ...billPayload,
+        createdAtMillis: existingBill?.createdAtMillis ?? Date.now(),
+      };
       if (isFirebaseShopOwner) {
         await upsertSavedBillInFirestore(billPayload, billExistsInDb);
-      } else if (shopBearerToken) {
-        const billWithTs: SavedBillRecord = {
-          ...billPayload,
-          createdAtMillis: Date.now(),
-        };
-        await saveShopBillOnServer(shopBearerToken, billWithTs);
-        setRecentBills((prev) => [
-          billWithTs,
-          ...prev.filter((row) => row.billNo !== cleanBillNo),
-        ]);
       }
+      if (shopBearerToken) {
+        await saveShopBillOnServer(shopBearerToken, billWithTs);
+      }
+      const nextBills = [
+        billWithTs,
+        ...recentBills.filter((row) => row.billNo !== cleanBillNo),
+      ];
+      setRecentBills(nextBills);
+      saveVaultSectionPatch({ bills: nextBills });
       setBillNumber(cleanBillNo);
       setEditingBillNo(cleanBillNo);
 
@@ -659,26 +768,6 @@ export function OnlineBillingPaymentsSection({
     setPrintModalOpen(true);
   };
 
-  const handleDeleteBill = async (billNoToRemove: string) => {
-    if (!isAdmin) {
-      setBillError('Only Admin can delete saved bills.');
-      return;
-    }
-    try {
-      if (isFirebaseShopOwner) {
-        await deleteSavedBillInFirestore(billNoToRemove);
-      } else if (shopBearerToken) {
-        await deleteShopBillOnServer(shopBearerToken, billNoToRemove);
-        setRecentBills((prev) => prev.filter((row) => row.billNo !== billNoToRemove));
-      }
-      if (editingBillNo === billNoToRemove) {
-        handleStartNewBill();
-      }
-    } catch {
-      setBillError('Unable to delete saved bill right now.');
-    }
-  };
-
   const handleDeleteCustomerCredit = async (phoneToRemove: string) => {
     if (!isAdmin) {
       setBillError('Only Admin can delete customer credit records.');
@@ -687,19 +776,103 @@ export function OnlineBillingPaymentsSection({
     try {
       if (isFirebaseShopOwner) {
         await deleteCustomerCreditInFirestore(phoneToRemove);
-      } else if (shopBearerToken) {
-        await deleteShopCreditOnServer(shopBearerToken, phoneToRemove);
-        setCustomersMap((prev) => {
-          const next = { ...prev };
-          delete next[phoneToRemove];
-          return next;
-        });
       }
+      if (shopBearerToken) {
+        await deleteShopCreditOnServer(shopBearerToken, phoneToRemove);
+      }
+      const next = { ...customersMap };
+      delete next[phoneToRemove];
+      setCustomersMap(next);
+      saveVaultSectionPatch({ credits: next });
+      setConfirmDeleteCreditPhone(null);
       if (normalizedCustomerPhone === phoneToRemove) {
         setRedeemCreditsInput('');
       }
     } catch {
       setBillError('Unable to delete customer credit record right now.');
+    }
+  };
+
+  const handleDownloadFullBackup = async () => {
+    setVaultNotice(null);
+    try {
+      const vault = loadPermanentVault();
+      if (shopBearerToken && isAdmin) {
+        const serverBackup = await exportFullShopBackupFromServer(shopBearerToken);
+        downloadShopBackupJson({
+          credits: mergeCreditsPreserveAll(serverBackup.credits, customersMap),
+          bills: mergeBillsPreserveAll(serverBackup.bills, recentBills),
+          inventory: serverBackup.inventory.length > 0 ? serverBackup.inventory : vault.inventory,
+          nalavariyam:
+            serverBackup.nalavariyam.length > 0 ? serverBackup.nalavariyam : vault.nalavariyam,
+          attendance: serverBackup.attendance.length > 0 ? serverBackup.attendance : vault.attendance,
+          payslips: serverBackup.payslips.length > 0 ? serverBackup.payslips : vault.payslips,
+          staffProfiles: { ...vault.staffProfiles, ...serverBackup.staffProfiles },
+        });
+      } else {
+        downloadShopBackupJson({
+          ...vault,
+          credits: mergeCreditsPreserveAll(customersMap, vault.credits),
+          bills: mergeBillsPreserveAll(recentBills, vault.bills),
+        });
+      }
+      setVaultNotice('Full shop backup JSON file downloaded safely.');
+    } catch {
+      setBillError('Could not generate backup download.');
+    }
+  };
+
+  const handleRestoreBackupFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRestoringBackup(true);
+    setBillError(null);
+    setVaultNotice(null);
+    try {
+      const text = await file.text();
+      const parsed = parseShopBackupJson(text);
+      const mergedBills = mergeBillsPreserveAll(recentBills, parsed.bills);
+      const mergedCredits = mergeCreditsPreserveAll(customersMap, parsed.credits);
+
+      saveVaultSectionPatch({
+        credits: mergedCredits,
+        bills: mergedBills,
+        inventory: parsed.inventory,
+        nalavariyam: parsed.nalavariyam,
+        attendance: parsed.attendance,
+        payslips: parsed.payslips,
+        staffProfiles: parsed.staffProfiles,
+      });
+
+      if (shopBearerToken) {
+        await restoreWorkspaceSnapshotOnServer(shopBearerToken, parsed);
+      }
+      if (isFirebaseShopOwner) {
+        await Promise.allSettled([
+          ...parsed.bills.map((b) =>
+            upsertSavedBillInFirestore(
+              b,
+              recentBills.some((cur) => cur.billNo === b.billNo)
+            )
+          ),
+          ...Object.values(parsed.credits).map((c) =>
+            upsertCustomerCreditInFirestore(c, Boolean(customersMap[c.phone]))
+          ),
+        ]);
+      }
+
+      setRecentBills(mergedBills);
+      setCustomersMap(mergedCredits);
+      setVaultNotice(
+        `Restored ${parsed.bills.length} bills and shop backup records without erasing existing data.`
+      );
+    } catch (err) {
+      setBillError(
+        err instanceof Error ? err.message : 'Unable to restore backup file.'
+      );
+    } finally {
+      setRestoringBackup(false);
     }
   };
 
@@ -1008,9 +1181,8 @@ export function OnlineBillingPaymentsSection({
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 text-xs text-emerald-950">
               <span>
                 Signed in via <strong>Staff Portal</strong> (
-                <strong>{shopAdminUsername ?? 'Staff'}</strong>). Billing, Credits,
-                Stocks &amp; Nalavariyam save to the Shop Server. Admin login is required
-                to delete saved bills or manage staff accounts.
+                <strong>{shopAdminUsername ?? 'Staff'}</strong>). All saved bills are
+                permanently locked against deletion and backed up automatically.
               </span>
               <button
                 type="button"
@@ -1020,23 +1192,76 @@ export function OnlineBillingPaymentsSection({
                 Switch to Admin
               </button>
             </div>
-          ) : !isFirebaseShopOwner && isAdmin && shopBearerToken ? (
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-2.5 text-xs text-blue-950">
-              <span>
-                Signed in via <strong>Admin Portal</strong> (
-                <strong>{shopAdminUsername ?? 'Admin'}</strong>). Bills, Credits, Stocks,
-                Nalavariyam &amp; Staff Accounts save to your Shop Server. Sign in with
-                Google to also view live Cloud Customer Enquiries.
-              </span>
-              <button
-                type="button"
-                onClick={() => openLoginModal('shop')}
-                className="inline-flex shrink-0 items-center rounded-md border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100"
-              >
-                Connect Google Sync
-              </button>
+          ) : isAdmin ? (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-white px-4 py-3 text-xs shadow-2xs">
+              <div className="flex flex-wrap items-center gap-2.5">
+                {isFirebaseShopOwner ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-100 px-2.5 py-1 font-bold text-emerald-900">
+                    <Cloud className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                    Firestore Cloud Sync Active
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-100 px-2.5 py-1 font-bold text-amber-900">
+                    <Cloud className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+                    Server + Browser Vault Active
+                  </span>
+                )}
+                <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 font-semibold text-slate-800">
+                  <Lock className="h-3 w-3 text-emerald-700" aria-hidden="true" />
+                  Saved Bills Non-Deletable
+                </span>
+                {!isFirebaseShopOwner && (
+                  <span className="text-slate-600">
+                    Connect Google (<strong>amonlineservicepvl@gmail.com</strong>) once for cross-device Firestore Cloud sync.
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {!isFirebaseShopOwner && (
+                  <button
+                    type="button"
+                    onClick={() => void connectCloudOwnerSync()}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
+                  >
+                    <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Connect Cloud Sync</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadFullBackup()}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap"
+                >
+                  <Download className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                  <span>Download Backup (.json)</span>
+                </button>
+                <input
+                  ref={backupFileInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={(e) => void handleRestoreBackupFile(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={restoringBackup}
+                  onClick={() => backupFileInputRef.current?.click()}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap"
+                >
+                  <Upload className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                  <span>{restoringBackup ? 'Restoring...' : 'Restore Backup'}</span>
+                </button>
+              </div>
             </div>
           ) : null}
+
+          {vaultNotice && (
+            <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+              <span>{vaultNotice}</span>
+            </div>
+          )}
         </div>
 
         {/* Two-Column POS Desk */}
@@ -2344,14 +2569,33 @@ export function OnlineBillingPaymentsSection({
                           Load
                         </button>
                         {isAdmin && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteCustomerCredit(cust.phone)}
-                            aria-label={`Delete credit record for ${cust.name}`}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-700"
-                          >
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          </button>
+                          confirmDeleteCreditPhone === cust.phone ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteCustomerCredit(cust.phone)}
+                                className="rounded-md bg-rose-700 px-2 py-1 text-[11px] font-bold text-white hover:bg-rose-800"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteCreditPhone(null)}
+                                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteCreditPhone(cust.phone)}
+                              aria-label={`Delete credit record for ${cust.name}`}
+                              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                          )
                         )}
                       </div>
                     </div>
@@ -2394,15 +2638,34 @@ export function OnlineBillingPaymentsSection({
                                 Load
                               </button>
                               {isAdmin && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteCustomerCredit(cust.phone)}
-                                  aria-label={`Delete credit record for ${cust.name}`}
-                                  className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700 hover:underline"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                  <span>Delete</span>
-                                </button>
+                                confirmDeleteCreditPhone === cust.phone ? (
+                                  <span className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteCustomerCredit(cust.phone)}
+                                      className="rounded bg-rose-700 px-1.5 py-0.5 text-[11px] font-bold text-white hover:bg-rose-800"
+                                    >
+                                      Confirm
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteCreditPhone(null)}
+                                      className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] font-semibold text-slate-700"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteCreditPhone(cust.phone)}
+                                    aria-label={`Delete credit record for ${cust.name}`}
+                                    className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700 hover:underline"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Remove</span>
+                                  </button>
+                                )
                               )}
                             </div>
                           </td>
@@ -2420,16 +2683,22 @@ export function OnlineBillingPaymentsSection({
                   savedCustomersList.length > 0 ? 'lg:col-span-7' : 'lg:col-span-12'
                 }`}
               >
-                <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
                   <div className="flex items-center gap-2">
                     <ReceiptText className="h-4 w-4 text-emerald-700" aria-hidden="true" />
                     <h3 className="font-display text-base font-bold text-slate-900">
-                      Saved Bills (Edit or Reprint)
+                      Saved Bills (Permanent · Edit or Reprint)
                     </h3>
                   </div>
-                  <span className="text-xs text-slate-500 tabular-nums">
-                    {recentBills.length} saved
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                      <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                      Locked
+                    </span>
+                    <span className="text-xs text-slate-500 tabular-nums">
+                      {recentBills.length} saved
+                    </span>
+                  </div>
                 </div>
 
                 {/* Mobile Card List */}
@@ -2469,16 +2738,12 @@ export function OnlineBillingPaymentsSection({
                           <Pencil className="h-3 w-3" aria-hidden="true" />
                           <span>Edit</span>
                         </button>
-                        {isAdmin && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteBill(bill.billNo)}
-                            aria-label={`Delete bill ${bill.billNo}`}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-700"
-                          >
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          </button>
-                        )}
+                        <span
+                          title="Permanent bill record (deletion disabled)"
+                          className="inline-flex h-9 w-8 items-center justify-center rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700"
+                        >
+                          <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                        </span>
                       </div>
                     </div>
                   ))}
@@ -2531,16 +2796,13 @@ export function OnlineBillingPaymentsSection({
                                 <Pencil className="h-3 w-3" aria-hidden="true" />
                                 <span>Edit</span>
                               </button>
-                              {isAdmin && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteBill(bill.billNo)}
-                                  aria-label={`Delete bill ${bill.billNo}`}
-                                  className="inline-flex items-center text-slate-400 hover:text-red-700"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                </button>
-                              )}
+                              <span
+                                title="Permanent bill record (deletion disabled)"
+                                className="inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800"
+                              >
+                                <Lock className="h-3 w-3" aria-hidden="true" />
+                                <span>Saved</span>
+                              </span>
                             </div>
                           </td>
                         </tr>

@@ -250,6 +250,109 @@ service cloud.firestore {
         && data.updatedAtTs == request.time;
     }
 
+    function isValidStaffAttendance(data, docId) {
+      return data.keys().hasAll([
+          'id', 'staffUsername', 'staffName', 'date', 'checkInTime', 'checkOutTime',
+          'status', 'notes', 'markedBy', 'updatedAt', 'createdAtMillis',
+          'createdAtTs', 'updatedAtTs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'staffUsername', 'staffName', 'date', 'checkInTime', 'checkOutTime',
+          'status', 'notes', 'markedBy', 'updatedAt', 'createdAtMillis',
+          'createdAtTs', 'updatedAtTs'
+        ])
+        && data.id is string && data.id == docId
+        && data.id.size() >= 1 && data.id.size() <= 128
+        && data.staffUsername is string && data.staffUsername.size() >= 2 && data.staffUsername.size() <= 60
+        && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 100
+        && data.date is string && data.date.size() >= 10 && data.date.size() <= 20
+        && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.checkInTime is string && data.checkInTime.size() <= 32
+        && data.checkOutTime is string && data.checkOutTime.size() <= 32
+        && data.status is string && data.status in ['Present', 'Half Day', 'Leave', 'Absent']
+        && data.notes is string && data.notes.size() <= 300
+        && data.markedBy is string && data.markedBy in ['staff', 'admin']
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64
+        && data.createdAtMillis is int && data.createdAtMillis >= 0
+        && data.createdAtTs is timestamp
+        && data.updatedAtTs == request.time;
+    }
+
+    function isValidStaffPayslip(data, docId) {
+      return data.keys().hasAll([
+          'id', 'payslipNo', 'staffUsername', 'staffName', 'designation', 'month',
+          'workedDays', 'halfDays', 'leaveDays', 'totalWorkingDays',
+          'basicSalary', 'bonusAllowance', 'deductions', 'netSalary',
+          'paymentStatus', 'paymentMode', 'paymentDate', 'remarks',
+          'issuedBy', 'updatedAt', 'createdAtMillis', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'payslipNo', 'staffUsername', 'staffName', 'designation', 'month',
+          'workedDays', 'halfDays', 'leaveDays', 'totalWorkingDays',
+          'basicSalary', 'bonusAllowance', 'deductions', 'netSalary',
+          'paymentStatus', 'paymentMode', 'paymentDate', 'remarks',
+          'issuedBy', 'updatedAt', 'createdAtMillis', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.id is string && data.id == docId
+        && data.id.size() >= 1 && data.id.size() <= 128
+        && data.payslipNo is string && data.payslipNo.size() >= 1 && data.payslipNo.size() <= 64
+        && data.staffUsername is string && data.staffUsername.size() >= 2 && data.staffUsername.size() <= 60
+        && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 100
+        && data.designation is string && data.designation.size() <= 80
+        && data.month is string && data.month.size() >= 7 && data.month.size() <= 10
+        && data.month.matches('^\\d{4}-\\d{2}$')
+        && data.workedDays is number && data.workedDays >= 0 && data.workedDays <= 31
+        && data.halfDays is int && data.halfDays >= 0 && data.halfDays <= 31
+        && data.leaveDays is int && data.leaveDays >= 0 && data.leaveDays <= 31
+        && data.totalWorkingDays is int && data.totalWorkingDays >= 1 && data.totalWorkingDays <= 31
+        && data.basicSalary is number && data.basicSalary >= 0
+        && data.bonusAllowance is number && data.bonusAllowance >= 0
+        && data.deductions is number && data.deductions >= 0
+        && data.netSalary is number && data.netSalary >= 0
+        && data.paymentStatus is string && data.paymentStatus in ['Paid', 'Pending']
+        && data.paymentMode is string && data.paymentMode.size() <= 80
+        && data.paymentDate is string && data.paymentDate.size() <= 32
+        && data.remarks is string && data.remarks.size() <= 300
+        && data.issuedBy is string && data.issuedBy.size() <= 80
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64
+        && data.createdAtMillis is int && data.createdAtMillis >= 0
+        && data.createdAtTs is timestamp
+        && data.updatedAtTs == request.time;
+    }
+
+    function isValidStaffProfile(data, docId) {
+      return data.keys().hasAll([
+          'docId', 'username', 'fullName', 'phone', 'designation', 'email',
+          'dateOfBirth', 'joiningDate', 'bloodGroup', 'address',
+          'emergencyContact', 'qualification', 'bio', 'photoDataUrl',
+          'profileUpdatedAt', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.keys().hasOnly([
+          'docId', 'username', 'fullName', 'phone', 'designation', 'email',
+          'dateOfBirth', 'joiningDate', 'bloodGroup', 'address',
+          'emergencyContact', 'qualification', 'bio', 'photoDataUrl',
+          'profileUpdatedAt', 'createdAtTs', 'updatedAtTs'
+        ])
+        && data.docId is string && data.docId == docId
+        && data.docId.size() >= 1 && data.docId.size() <= 128
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 60
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && data.phone is string && data.phone.size() <= 20
+        && data.designation is string && data.designation.size() <= 80
+        && data.email is string && data.email.size() <= 160
+        && data.dateOfBirth is string && data.dateOfBirth.size() <= 20
+        && data.joiningDate is string && data.joiningDate.size() <= 20
+        && data.bloodGroup is string && data.bloodGroup.size() <= 10
+        && data.address is string && data.address.size() <= 300
+        && data.emergencyContact is string && data.emergencyContact.size() <= 20
+        && data.qualification is string && data.qualification.size() <= 120
+        && data.bio is string && data.bio.size() <= 300
+        && data.photoDataUrl is string && data.photoDataUrl.size() <= 300000
+        && data.profileUpdatedAt is string && data.profileUpdatedAt.size() <= 64
+        && data.createdAtTs is timestamp
+        && data.updatedAtTs == request.time;
+    }
+
     // Connection health check endpoint (read-only single doc check)
     match /test/connection {
       allow get: if true;
@@ -329,7 +432,7 @@ service cloud.firestore {
       allow delete: if isValidId(phoneId) && isShopOwner();
     }
 
-    // Shop Billing Counter Invoices (shop manages all; registered customer reads only their linked bills)
+    // Permanent Non-Deletable Shop Billing Invoices (shop creates/updates; registered customer reads own)
     match /bills/{billId} {
       allow get: if isValidId(billId)
         && (isShopOwner() || (isSignedIn() && existing().customerUid != '' && existing().customerUid == request.auth.uid));
@@ -350,7 +453,7 @@ service cloud.firestore {
           'items', 'itemCount', 'netPayable', 'pointsEarned', 'pointsRedeemed',
           'updatedAtTs'
         ]);
-      allow delete: if isValidId(billId) && isShopOwner();
+      allow delete: if false;
     }
 
     // Shop-Only Private Stocks & Equipment Assets
@@ -395,7 +498,6 @@ service cloud.firestore {
     }
 
     // All Service Enquiries (Service Counter modals, Contact Form, Mobile-Only Customers)
-    // PII reads/lists strictly restricted to verified Shop Owner (or own authenticated UID)
     match /service_enquiries/{enquiryId} {
       allow get: if isValidId(enquiryId)
         && (isShopOwner() || (isSignedIn() && existing().customerUid != '' && existing().customerUid == request.auth.uid));
@@ -414,6 +516,73 @@ service cloud.firestore {
           'status', 'notes', 'updatedAtTs'
         ]);
       allow delete: if isValidId(enquiryId) && isShopOwner();
+    }
+
+    // Shop-Only Staff Daily Attendance Records
+    match /staff_attendance/{recordId} {
+      allow get: if isValidId(recordId) && isShopOwner();
+      allow list: if isShopOwner();
+      allow create: if isValidId(recordId)
+        && isShopOwner()
+        && isValidStaffAttendance(incoming(), recordId)
+        && incoming().createdAtTs == request.time;
+      allow update: if isValidId(recordId)
+        && isShopOwner()
+        && isValidStaffAttendance(incoming(), recordId)
+        && incoming().id == existing().id
+        && incoming().staffUsername == existing().staffUsername
+        && incoming().createdAtTs == existing().createdAtTs
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'staffName', 'date', 'checkInTime', 'checkOutTime',
+          'status', 'notes', 'markedBy', 'updatedAt', 'updatedAtTs'
+        ]);
+      allow delete: if isValidId(recordId) && isShopOwner();
+    }
+
+    // Shop-Only Staff Monthly Salary Payslips
+    match /staff_payslips/{payslipId} {
+      allow get: if isValidId(payslipId) && isShopOwner();
+      allow list: if isShopOwner();
+      allow create: if isValidId(payslipId)
+        && isShopOwner()
+        && isValidStaffPayslip(incoming(), payslipId)
+        && incoming().createdAtTs == request.time;
+      allow update: if isValidId(payslipId)
+        && isShopOwner()
+        && isValidStaffPayslip(incoming(), payslipId)
+        && incoming().id == existing().id
+        && incoming().payslipNo == existing().payslipNo
+        && incoming().staffUsername == existing().staffUsername
+        && incoming().createdAtTs == existing().createdAtTs
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'staffName', 'designation', 'month', 'workedDays', 'halfDays',
+          'leaveDays', 'totalWorkingDays', 'basicSalary', 'bonusAllowance',
+          'deductions', 'netSalary', 'paymentStatus', 'paymentMode',
+          'paymentDate', 'remarks', 'issuedBy', 'updatedAt', 'updatedAtTs'
+        ]);
+      allow delete: if isValidId(payslipId) && isShopOwner();
+    }
+
+    // Shop-Only Staff Employee Directory Profiles & Photos
+    match /shop_staff_profiles/{profileId} {
+      allow get: if isValidId(profileId) && isShopOwner();
+      allow list: if isShopOwner();
+      allow create: if isValidId(profileId)
+        && isShopOwner()
+        && isValidStaffProfile(incoming(), profileId)
+        && incoming().createdAtTs == request.time;
+      allow update: if isValidId(profileId)
+        && isShopOwner()
+        && isValidStaffProfile(incoming(), profileId)
+        && incoming().docId == existing().docId
+        && incoming().username == existing().username
+        && incoming().createdAtTs == existing().createdAtTs
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'phone', 'designation', 'email', 'dateOfBirth',
+          'joiningDate', 'bloodGroup', 'address', 'emergencyContact',
+          'qualification', 'bio', 'photoDataUrl', 'profileUpdatedAt', 'updatedAtTs'
+        ]);
+      allow delete: if isValidId(profileId) && isShopOwner();
     }
   }
 }
