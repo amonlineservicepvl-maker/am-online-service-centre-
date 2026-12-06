@@ -1,3 +1,4 @@
+import { apiUrl } from './apiBase';
 import type { CustomerCreditRecord, SavedBillRecord } from './customerCredits';
 import type { NalavariyamRecord } from './nalavariyamRecords';
 import type { ShopInventoryItem } from './shopInventory';
@@ -19,7 +20,7 @@ function authHeaders(token: string): Record<string, string> {
 export async function fetchShopWorkspace(
   token: string
 ): Promise<ShopWorkspaceSnapshot> {
-  const res = await fetch('/api/shop-data/workspace', {
+  const res = await fetch(apiUrl('/api/shop-data/workspace'), {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) {
@@ -46,7 +47,7 @@ export async function saveShopCreditOnServer(
   record: CustomerCreditRecord
 ): Promise<void> {
   const res = await fetch(
-    `/api/shop-data/credits/${encodeURIComponent(record.phone)}`,
+    apiUrl(`/api/shop-data/credits/${encodeURIComponent(record.phone)}`),
     {
       method: 'PUT',
       headers: authHeaders(token),
@@ -60,7 +61,7 @@ export async function deleteShopCreditOnServer(
   token: string,
   phone: string
 ): Promise<void> {
-  const res = await fetch(`/api/shop-data/credits/${encodeURIComponent(phone)}`, {
+  const res = await fetch(apiUrl(`/api/shop-data/credits/${encodeURIComponent(phone)}`), {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -72,7 +73,7 @@ export async function saveShopBillOnServer(
   bill: SavedBillRecord
 ): Promise<void> {
   const res = await fetch(
-    `/api/shop-data/bills/${encodeURIComponent(bill.billNo)}`,
+    apiUrl(`/api/shop-data/bills/${encodeURIComponent(bill.billNo)}`),
     {
       method: 'PUT',
       headers: authHeaders(token),
@@ -89,7 +90,7 @@ export async function deleteShopBillOnServer(
   token: string,
   billNo: string
 ): Promise<void> {
-  const res = await fetch(`/api/shop-data/bills/${encodeURIComponent(billNo)}`, {
+  const res = await fetch(apiUrl(`/api/shop-data/bills/${encodeURIComponent(billNo)}`), {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -113,7 +114,7 @@ export async function restoreWorkspaceSnapshotOnServer(
     staffProfiles?: Record<string, StaffEmployeeProfile>;
   }
 ): Promise<{ totalRestored: number }> {
-  const res = await fetch('/api/shop-data/restore-snapshot', {
+  const res = await fetch(apiUrl('/api/shop-data/restore-snapshot'), {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify(snapshot),
@@ -136,7 +137,7 @@ export async function exportFullShopBackupFromServer(
   payslips: StaffPayslipRecord[];
   staffProfiles: Record<string, StaffEmployeeProfile>;
 }> {
-  const res = await fetch('/api/shop-data/export-backup', {
+  const res = await fetch(apiUrl('/api/shop-data/export-backup'), {
     headers: { Authorization: `Bearer ${token}` },
     cache: 'no-store',
   });
@@ -171,7 +172,7 @@ export async function saveShopInventoryOnServer(
   item: ShopInventoryItem
 ): Promise<void> {
   const res = await fetch(
-    `/api/shop-data/inventory/${encodeURIComponent(item.id)}`,
+    apiUrl(`/api/shop-data/inventory/${encodeURIComponent(item.id)}`),
     {
       method: 'PUT',
       headers: authHeaders(token),
@@ -188,7 +189,7 @@ export async function deleteShopInventoryOnServer(
   token: string,
   id: string
 ): Promise<void> {
-  const res = await fetch(`/api/shop-data/inventory/${encodeURIComponent(id)}`, {
+  const res = await fetch(apiUrl(`/api/shop-data/inventory/${encodeURIComponent(id)}`), {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -200,7 +201,7 @@ export async function saveNalavariyamOnServer(
   record: NalavariyamRecord
 ): Promise<void> {
   const res = await fetch(
-    `/api/shop-data/nalavariyam/${encodeURIComponent(record.id)}`,
+    apiUrl(`/api/shop-data/nalavariyam/${encodeURIComponent(record.id)}`),
     {
       method: 'PUT',
       headers: authHeaders(token),
@@ -217,7 +218,7 @@ export async function deleteNalavariyamOnServer(
   token: string,
   id: string
 ): Promise<void> {
-  const res = await fetch(`/api/shop-data/nalavariyam/${encodeURIComponent(id)}`, {
+  const res = await fetch(apiUrl(`/api/shop-data/nalavariyam/${encodeURIComponent(id)}`), {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -304,7 +305,7 @@ export interface StaffPayslipRecord {
 export async function fetchStaffAccounts(
   token: string
 ): Promise<{ accounts: StaffAccountSummary[]; envStaffUsername: string | null }> {
-  const res = await fetch('/api/shop-auth/staff-accounts', {
+  const res = await fetch(apiUrl('/api/shop-auth/staff-accounts'), {
     headers: { Authorization: `Bearer ${token}` },
     cache: 'no-store',
   });
@@ -333,7 +334,7 @@ export async function saveStaffAccount(
     baseSalary?: number;
   }
 ): Promise<{ account: StaffAccountSummary; smsDelivery: 'sent' | 'manual' | 'unchanged' }> {
-  const res = await fetch('/api/shop-auth/staff-accounts', {
+  const res = await fetch(apiUrl('/api/shop-auth/staff-accounts'), {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify(input),
@@ -357,7 +358,7 @@ export async function deleteStaffAccount(
   username: string
 ): Promise<void> {
   const res = await fetch(
-    `/api/shop-auth/staff-accounts/${encodeURIComponent(username)}`,
+    apiUrl(`/api/shop-auth/staff-accounts/${encodeURIComponent(username)}`),
     {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` },
@@ -374,7 +375,7 @@ export async function fetchStaffPortalData(token: string): Promise<{
   attendance: StaffAttendanceRecord[];
   payslips: StaffPayslipRecord[];
 }> {
-  const res = await fetch('/api/staff/portal-data', {
+  const res = await fetch(apiUrl('/api/staff/portal-data'), {
     headers: { Authorization: `Bearer ${token}` },
     cache: 'no-store',
   });
@@ -412,7 +413,7 @@ export async function saveStaffEmployeeProfile(
     photoDataUrl: string;
   }
 ): Promise<StaffEmployeeProfile> {
-  const res = await fetch('/api/staff/profile', {
+  const res = await fetch(apiUrl('/api/staff/profile'), {
     method: 'PUT',
     headers: authHeaders(token),
     body: JSON.stringify(input),
@@ -431,7 +432,7 @@ export async function staffMarkCheckIn(
   token: string,
   input: { status: AttendanceStatus; notes?: string; date?: string }
 ): Promise<StaffAttendanceRecord> {
-  const res = await fetch('/api/staff/attendance/check-in', {
+  const res = await fetch(apiUrl('/api/staff/attendance/check-in'), {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify(input),
@@ -450,7 +451,7 @@ export async function staffMarkCheckOut(
   token: string,
   input: { notes?: string }
 ): Promise<StaffAttendanceRecord> {
-  const res = await fetch('/api/staff/attendance/check-out', {
+  const res = await fetch(apiUrl('/api/staff/attendance/check-out'), {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify(input),
@@ -473,7 +474,7 @@ export async function fetchAdminPayrollOverview(token: string): Promise<{
   attendance: StaffAttendanceRecord[];
   payslips: StaffPayslipRecord[];
 }> {
-  const res = await fetch('/api/admin/payroll-overview', {
+  const res = await fetch(apiUrl('/api/admin/payroll-overview'), {
     headers: { Authorization: `Bearer ${token}` },
     cache: 'no-store',
   });
@@ -512,7 +513,7 @@ export async function saveAdminAttendanceRecord(
     notes: string;
   }
 ): Promise<StaffAttendanceRecord> {
-  const res = await fetch(`/api/admin/attendance/${encodeURIComponent(record.id)}`, {
+  const res = await fetch(apiUrl(`/api/admin/attendance/${encodeURIComponent(record.id)}`), {
     method: 'PUT',
     headers: authHeaders(token),
     body: JSON.stringify(record),
@@ -531,7 +532,7 @@ export async function deleteAdminAttendanceRecord(
   token: string,
   id: string
 ): Promise<void> {
-  const res = await fetch(`/api/admin/attendance/${encodeURIComponent(id)}`, {
+  const res = await fetch(apiUrl(`/api/admin/attendance/${encodeURIComponent(id)}`), {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -544,7 +545,7 @@ export async function saveAdminPayslipRecord(
   token: string,
   payslip: Omit<StaffPayslipRecord, 'issuedBy' | 'updatedAt' | 'createdAtMillis'>
 ): Promise<StaffPayslipRecord> {
-  const res = await fetch(`/api/admin/payslips/${encodeURIComponent(payslip.id)}`, {
+  const res = await fetch(apiUrl(`/api/admin/payslips/${encodeURIComponent(payslip.id)}`), {
     method: 'PUT',
     headers: authHeaders(token),
     body: JSON.stringify(payslip),
@@ -563,7 +564,7 @@ export async function deleteAdminPayslipRecord(
   token: string,
   id: string
 ): Promise<void> {
-  const res = await fetch(`/api/admin/payslips/${encodeURIComponent(id)}`, {
+  const res = await fetch(apiUrl(`/api/admin/payslips/${encodeURIComponent(id)}`), {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
   });

@@ -59,6 +59,7 @@ export function LoginModal() {
     staffConfigured,
     shopAuthStatusLoading,
     shopServerAvailable,
+    shopServerOfflineReason,
     emailDeliveryConfigured,
     isCustomer,
     isPhoneOtpCustomer,
@@ -163,6 +164,7 @@ export function LoginModal() {
 
   const [quickMobName, setQuickMobName] = useState('');
   const [quickMobPhone, setQuickMobPhone] = useState('');
+  const [showQuickMobileFallback, setShowQuickMobileFallback] = useState(false);
 
   const [localError, setLocalError] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
@@ -1030,9 +1032,26 @@ export function LoginModal() {
                 <>
                   {shopServerAvailable === false && (
                     <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950 space-y-2">
-                      <p className="font-bold">Account server is waking up or offline on this host</p>
+                      <p className="font-bold">
+                        {shopServerOfflineReason === 'not_configured' ||
+                        shopServerOfflineReason === 'html_response'
+                          ? 'Account API route did not respond on this host'
+                          : 'Account server is temporarily unreachable'}
+                      </p>
                       <p className="text-[11px] leading-relaxed text-amber-900">
-                        You can retry the server check, sign up with Google below, or switch to{' '}
+                        {shopServerOfflineReason === 'not_configured' ||
+                        shopServerOfflineReason === 'html_response' ? (
+                          <>
+                            Ensure the Vercel Serverless{' '}
+                            <code className="font-mono font-semibold">/api</code> functions are
+                            deployed and retry below. Meanwhile, sign up with Google below or switch
+                            to{' '}
+                          </>
+                        ) : (
+                          <>
+                            You can retry the server check, sign up with Google below, or switch to{' '}
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -1513,8 +1532,19 @@ export function LoginModal() {
                         </span>
                       </button>
 
-                      <div className="mt-2.5 flex items-center justify-between text-[11px]">
-                        <span className="text-slate-500">Didn&apos;t receive SMS?</span>
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            resetCustomerOtpFlow();
+                            setOtpInput('');
+                            setLocalError(null);
+                            setMobileMode('password');
+                          }}
+                          className="font-semibold text-slate-600 hover:text-slate-900 hover:underline"
+                        >
+                          Use Mobile &amp; Password
+                        </button>
                         <button
                           type="button"
                           disabled={resendCooldown > 0 || sendingOtp}
@@ -1527,6 +1557,25 @@ export function LoginModal() {
                               ? `Resend OTP in ${resendCooldown}s`
                               : 'Resend OTP'}
                           </span>
+                        </button>
+                      </div>
+
+                      <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/90 p-2.5 text-[11px] leading-relaxed text-amber-950 space-y-1.5">
+                        <p>
+                          <strong className="font-semibold">SMS delayed on +91?</strong> Live Indian
+                          SMS OTP requires Firebase Blaze billing &amp; India (+91) SMS region policy.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuickMobPhone((prev) => prev || otpPhonePending || '');
+                            setShowQuickMobileFallback(true);
+                            setLocalError(null);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-teal-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-50"
+                        >
+                          <Smartphone className="h-3 w-3" aria-hidden="true" />
+                          <span>Use Quick Mobile Access (No SMS)</span>
                         </button>
                       </div>
                     </form>
@@ -1706,7 +1755,9 @@ export function LoginModal() {
                     )}
                   </div>
 
-                  {(shopServerAvailable === false || phoneOtpNeedsSetup) && (
+                  {(shopServerAvailable === false ||
+                    phoneOtpNeedsSetup ||
+                    showQuickMobileFallback) && (
                     <form
                       onSubmit={handleModalQuickMobileSubmit}
                       noValidate
@@ -1717,7 +1768,9 @@ export function LoginModal() {
                           <p className="text-xs font-bold text-slate-950">Quick Mobile Access</p>
                           <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
                             {shopServerAvailable === false
-                              ? 'Password server is offline here. Enter Name & Mobile Number to access services directly.'
+                              ? shopServerOfflineReason === 'unreachable'
+                                ? 'Backend server is waking up or unreachable right now. Enter Name & Mobile Number to access services directly.'
+                                : 'Backend API is not connected to this host yet. Enter Name & Mobile Number to access services directly.'
                               : 'Enter Name & 10-digit Mobile Number to access services directly without SMS.'}
                           </p>
                         </div>
@@ -1833,12 +1886,33 @@ export function LoginModal() {
               ) : shopServerAvailable === false ? (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2.5 text-xs text-amber-950">
                   <p className="font-bold">
-                    Staff login server is offline on this published URL
+                    {shopServerOfflineReason === 'not_configured' ||
+                    shopServerOfflineReason === 'html_response'
+                      ? 'Staff login API route did not respond on this domain'
+                      : 'Staff login server is unavailable right now'}
                   </p>
                   <p className="leading-relaxed text-amber-900">
-                    If Cloud Run was waking up, click Retry below. Otherwise, deploy as a
-                    full-stack app (<code className="font-mono text-[11px]">npm start</code>)
-                    so staff logins can be verified on the server.
+                    {shopServerOfflineReason === 'not_configured' ||
+                    shopServerOfflineReason === 'html_response' ? (
+                      <>
+                        Verify that the Vercel Serverless{' '}
+                        <code className="font-mono text-[11px] font-semibold">/api</code> functions
+                        are deployed for this site and click Retry below.
+                      </>
+                    ) : (
+                      <>
+                        The serverless API may be restarting. Click Retry below, and verify your
+                        Vercel{' '}
+                        <code className="font-mono text-[11px] font-semibold">
+                          CORS_ALLOWED_ORIGINS
+                        </code>{' '}
+                        and{' '}
+                        <code className="font-mono text-[11px] font-semibold">
+                          SHOP_STAFF_USERNAME
+                        </code>{' '}
+                        settings if the issue persists.
+                      </>
+                    )}
                   </p>
                   <button
                     type="button"
@@ -2386,12 +2460,38 @@ export function LoginModal() {
                     <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-3 text-xs text-amber-950">
                       <div>
                         <p className="font-bold">
-                          Username &amp; Password server is offline on this published URL
+                          {shopServerOfflineReason === 'not_configured' ||
+                          shopServerOfflineReason === 'html_response'
+                            ? 'Admin API route did not respond on this domain'
+                            : 'Admin password server is temporarily offline'}
                         </p>
                         <p className="mt-1 leading-relaxed text-amber-900">
-                          If Cloud Run was starting up, click Retry below. For static hosting without
-                          Express (<code className="font-mono text-[11px]">node server.ts</code>), add
-                          this domain to Firebase Authorized Domains and sign in with Google below.
+                          {shopServerOfflineReason === 'not_configured' ||
+                          shopServerOfflineReason === 'html_response' ? (
+                            <>
+                              Ensure your Vercel Serverless{' '}
+                              <code className="font-mono text-[11px] font-semibold">/api</code>{' '}
+                              functions and{' '}
+                              <code className="font-mono text-[11px] font-semibold">
+                                SHOP_ADMIN_USERNAME
+                              </code>{' '}
+                              /{' '}
+                              <code className="font-mono text-[11px] font-semibold">
+                                SHOP_ADMIN_PASSWORD
+                              </code>{' '}
+                              environment variables are deployed. You can unlock Admin Portal right
+                              now using <strong>Sign In with Google (Owner Email)</strong> below.
+                            </>
+                          ) : (
+                            <>
+                              Click Retry below to reconnect to{' '}
+                              <code className="font-mono text-[11px] font-semibold">
+                                /api/admin/login
+                              </code>
+                              , or unlock Admin Portal immediately using{' '}
+                              <strong>Sign In with Google (Owner Email)</strong> below.
+                            </>
+                          )}
                         </p>
                       </div>
 

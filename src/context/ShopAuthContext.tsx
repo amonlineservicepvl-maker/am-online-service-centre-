@@ -23,6 +23,7 @@ import {
   isShopOwnerUser,
   SHOP_OWNER_EMAIL,
 } from '../firebase';
+import { apiUrl, getConfiguredApiBaseUrl } from '../utils/apiBase';
 import {
   subscribeToOwnCustomerProfile,
   type CustomerProfile,
@@ -201,6 +202,7 @@ function mapGoogleAuthError(error: unknown): {
 }
 
 export type ShopAuthMode = 'env' | 'claimed' | 'setup';
+export type ShopServerOfflineReason = 'not_configured' | 'unreachable' | 'html_response' | null;
 
 interface ShopAuthContextValue {
   user: User | null;
@@ -219,6 +221,8 @@ interface ShopAuthContextValue {
   staffConfigured: boolean | null;
   shopAuthStatusLoading: boolean;
   shopServerAvailable: boolean | null;
+  shopServerOfflineReason: ShopServerOfflineReason;
+  configuredApiBaseUrl: string;
   shopAuthMode: ShopAuthMode | null;
   emailDeliveryConfigured: boolean;
   loginWelcome: LoginWelcomeState | null;
@@ -362,6 +366,9 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
   const [staffConfigured, setStaffConfigured] = useState<boolean | null>(null);
   const [shopAuthStatusLoading, setShopAuthStatusLoading] = useState(false);
   const [shopServerAvailable, setShopServerAvailable] = useState<boolean | null>(null);
+  const [shopServerOfflineReason, setShopServerOfflineReason] =
+    useState<ShopServerOfflineReason>(null);
+  const configuredApiBaseUrl = getConfiguredApiBaseUrl();
   const [shopAuthMode, setShopAuthMode] = useState<ShopAuthMode | null>(null);
   const [emailDeliveryConfigured, setEmailDeliveryConfigured] = useState<boolean>(false);
   const [loginWelcome, setLoginWelcome] = useState<LoginWelcomeState | null>(null);
@@ -722,7 +729,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
     setGoogleSignInNeedsNewTab(false);
     setUnauthorizedDomainHost(null);
     try {
-      const res = await fetch('/api/customer-auth/signup', {
+      const res = await fetch(apiUrl('/api/customer-auth/signup'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -735,6 +742,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
       });
       if (!isJsonResponse(res)) {
         setShopServerAvailable(false);
+        setShopServerOfflineReason('html_response');
         setAuthError(
           'Account signup server is offline on this host. Please sign up with Google or Mobile SMS OTP below.'
         );
@@ -778,7 +786,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
     setGoogleSignInNeedsNewTab(false);
     setUnauthorizedDomainHost(null);
     try {
-      const res = await fetch('/api/customer-auth/login', {
+      const res = await fetch(apiUrl('/api/customer-auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -788,6 +796,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
       });
       if (!isJsonResponse(res)) {
         setShopServerAvailable(false);
+        setShopServerOfflineReason('html_response');
         setAuthError(
           'Login server is offline on this host. Please sign in with Google or Mobile SMS OTP below.'
         );
@@ -833,7 +842,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
     setSigningIn(true);
     setAuthError(null);
     try {
-      const res = await fetch('/api/customer-auth/forgot-password', {
+      const res = await fetch(apiUrl('/api/customer-auth/forgot-password'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -902,7 +911,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      const res = await fetch('/api/shop-auth/forgot-password', {
+      const res = await fetch(apiUrl('/api/shop-auth/forgot-password'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -965,7 +974,9 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
   }> => {
     try {
       const res = await fetch(
-        `/api/auth/verify-reset-token?token=${encodeURIComponent(token)}&type=${encodeURIComponent(type)}`,
+        apiUrl(
+          `/api/auth/verify-reset-token?token=${encodeURIComponent(token)}&type=${encodeURIComponent(type)}`
+        ),
         { cache: 'no-store' }
       );
       if (!isJsonResponse(res)) {
@@ -996,7 +1007,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
     setSigningIn(true);
     setAuthError(null);
     try {
-      const res = await fetch('/api/customer-auth/reset-password', {
+      const res = await fetch(apiUrl('/api/customer-auth/reset-password'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
@@ -1033,7 +1044,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
     setSigningIn(true);
     setAuthError(null);
     try {
-      const res = await fetch('/api/shop-auth/reset-password', {
+      const res = await fetch(apiUrl('/api/shop-auth/reset-password'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
@@ -1077,7 +1088,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
       if (shopBearerToken) {
         headers.Authorization = `Bearer ${shopBearerToken}`;
       }
-      const res = await fetch('/api/shop-auth/change-password', {
+      const res = await fetch(apiUrl('/api/shop-auth/change-password'), {
         method: 'POST',
         headers,
         body: JSON.stringify(input),
@@ -1253,18 +1264,33 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
 
   const refreshShopAuthStatus = async (): Promise<boolean> => {
     setShopAuthStatusLoading(true);
+    const statusUrl = apiUrl('/api/shop-auth/status');
     try {
-      let res = await fetch('/api/shop-auth/status', { cache: 'no-store' }).catch(
+      let res = await fetch(statusUrl, { cache: 'no-store' }).catch(
         () => null
       );
       if (!res || res.status >= 500) {
-        await new Promise((resolve) => window.setTimeout(resolve, 500));
-        res = await fetch('/api/shop-auth/status', { cache: 'no-store' }).catch(
+        await new Promise((resolve) => window.setTimeout(resolve, 1200));
+        res = await fetch(statusUrl, { cache: 'no-store' }).catch(
           () => null
         );
       }
-      if (!res || !res.ok || !isJsonResponse(res)) {
+      if (!res) {
         setShopServerAvailable(false);
+        setShopServerOfflineReason('unreachable');
+        return false;
+      }
+      if (!isJsonResponse(res)) {
+        setShopServerAvailable(false);
+        setShopServerOfflineReason('html_response');
+        return false;
+      }
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { code?: string };
+        setShopServerAvailable(false);
+        setShopServerOfflineReason(
+          errBody.code === 'BACKEND_URL_NOT_CONFIGURED' ? 'not_configured' : 'unreachable'
+        );
         return false;
       }
       const data = (await res.json()) as {
@@ -1274,6 +1300,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
         emailDeliveryConfigured?: boolean;
       };
       setShopServerAvailable(true);
+      setShopServerOfflineReason(null);
       setShopAuthSetupRequired(Boolean(data.setupRequired));
       setStaffConfigured(
         typeof data.staffConfigured === 'boolean' ? data.staffConfigured : null
@@ -1283,6 +1310,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
       return true;
     } catch {
       setShopServerAvailable(false);
+      setShopServerOfflineReason('unreachable');
       return false;
     } finally {
       setShopAuthStatusLoading(false);
@@ -1294,6 +1322,44 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
       void refreshShopAuthStatus();
     }
   }, [isAuthenticated, loginModalOpen, loginModalTab]);
+
+  useEffect(() => {
+    if (!isFirebaseShopOwner || !user || shopBearerToken) {
+      return;
+    }
+
+    let active = true;
+    const syncOwnerBackendSession = async () => {
+      try {
+        const firebaseIdToken = await user.getIdToken();
+        if (!active || !firebaseIdToken) return;
+        const res = await fetch(apiUrl('/api/shop-auth/firebase-owner-login'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ firebaseIdToken }),
+        }).catch(() => null);
+        if (!active || !res || !isJsonResponse(res) || !res.ok) return;
+        const data = (await res.json().catch(() => ({}))) as {
+          token?: string;
+          username?: string;
+          role?: ShopRole;
+        };
+        if (!active || !data.token) return;
+        setShopBearerToken(data.token);
+        setShopAdminUsername(data.username || SHOP_OWNER_EMAIL);
+        setServerShopRole(data.role === 'staff' ? 'staff' : 'admin');
+        setShopServerAvailable(true);
+        setShopServerOfflineReason(null);
+      } catch {
+        // Non-fatal: Firebase client Cloud Sync remains active even if Node backend is unreachable
+      }
+    };
+
+    void syncOwnerBackendSession();
+    return () => {
+      active = false;
+    };
+  }, [isFirebaseShopOwner, user, shopBearerToken, shopServerAvailable]);
 
   const completePasswordShopLogin = (
     token: string,
@@ -1341,19 +1407,21 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
     setGoogleSignInNeedsNewTab(false);
     setUnauthorizedDomainHost(null);
     try {
-      const res = await fetch('/api/shop-auth/setup', {
+      const res = await fetch(apiUrl('/api/shop-auth/setup'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: username.trim(), password }),
       });
       if (!isJsonResponse(res)) {
         setShopServerAvailable(false);
+        setShopServerOfflineReason('html_response');
         setAuthError(
-          'Shop login server (/api/shop-auth) is not running on this published host. Deploy with full-stack Node hosting (npm start) or use Google Owner Sign-In below.'
+          'Shop login API (/api/shop-auth/setup) did not return JSON on this host. Check your Vercel /api deployment, or use Google Owner Sign-In below.'
         );
         return false;
       }
       setShopServerAvailable(true);
+      setShopServerOfflineReason(null);
       const data = (await res.json().catch(() => ({}))) as {
         token?: string;
         username?: string;
@@ -1373,6 +1441,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
       return true;
     } catch {
       setShopServerAvailable(false);
+      setShopServerOfflineReason('unreachable');
       setAuthError('Unable to reach the shop login server. Please try again.');
       return false;
     } finally {
@@ -1390,19 +1459,21 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
     setGoogleSignInNeedsNewTab(false);
     setUnauthorizedDomainHost(null);
     try {
-      const res = await fetch('/api/shop-auth/login', {
+      const res = await fetch(apiUrl('/api/admin/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: username.trim(), password }),
       });
       if (!isJsonResponse(res)) {
         setShopServerAvailable(false);
+        setShopServerOfflineReason('html_response');
         setAuthError(
-          'Shop login server (/api/shop-auth) is not active on this published URL. Deploy with full-stack Node hosting (npm start) or use Google Owner Sign-In below.'
+          'Admin login API (/api/admin/login) did not respond with JSON on this host. Check your Vercel /api deployment, or use Google Owner Sign-In below.'
         );
         return false;
       }
       setShopServerAvailable(true);
+      setShopServerOfflineReason(null);
       const data = (await res.json().catch(() => ({}))) as {
         token?: string;
         username?: string;
@@ -1425,6 +1496,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
       return true;
     } catch {
       setShopServerAvailable(false);
+      setShopServerOfflineReason('unreachable');
       setAuthError('Unable to reach the shop login server. Please try again.');
       return false;
     } finally {
@@ -1442,19 +1514,21 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
     setGoogleSignInNeedsNewTab(false);
     setUnauthorizedDomainHost(null);
     try {
-      const res = await fetch('/api/shop-auth/staff-login', {
+      const res = await fetch(apiUrl('/api/shop-auth/staff-login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: username.trim(), password }),
       });
       if (!isJsonResponse(res)) {
         setShopServerAvailable(false);
+        setShopServerOfflineReason('html_response');
         setAuthError(
-          'Staff login server (/api/shop-auth/staff-login) is not active on this published URL. Deploy with full-stack Node hosting (npm start).'
+          'Staff login API (/api/shop-auth/staff-login) did not respond with JSON on this host. Check your Vercel /api deployment and try again.'
         );
         return false;
       }
       setShopServerAvailable(true);
+      setShopServerOfflineReason(null);
       const data = (await res.json().catch(() => ({}))) as {
         token?: string;
         username?: string;
@@ -1479,6 +1553,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
       return true;
     } catch {
       setShopServerAvailable(false);
+      setShopServerOfflineReason('unreachable');
       setAuthError('Unable to reach the staff login server. Please try again.');
       return false;
     } finally {
@@ -1529,6 +1604,8 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
       staffConfigured,
       shopAuthStatusLoading,
       shopServerAvailable,
+      shopServerOfflineReason,
+      configuredApiBaseUrl,
       shopAuthMode,
       emailDeliveryConfigured,
       loginWelcome,
@@ -1598,6 +1675,8 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
       staffConfigured,
       shopAuthStatusLoading,
       shopServerAvailable,
+      shopServerOfflineReason,
+      configuredApiBaseUrl,
       shopAuthMode,
       emailDeliveryConfigured,
       loginWelcome,
